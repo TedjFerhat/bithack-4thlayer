@@ -34,6 +34,19 @@ yarn-error.log*
 .env*
 !.env.example
 
+AGENTS.md
+ARCHITECTURE.md
+.agents/
+.claude/
+.cursor/
+skills/
+*.local.md
+
+apps/api/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
 # vercel
 .vercel
 
