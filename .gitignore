@@ -25,6 +25,7 @@
 *.pem
 
 # debug
+skills-lock.json
 docs/
 npm-debug.log*
 yarn-debug.log*

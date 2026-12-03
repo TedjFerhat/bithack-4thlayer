@@ -4,6 +4,12 @@ from sqlalchemy import text
 from app.core.redis_client import get_redis_client
 from app.db import async_session_factory
 from app.routers.auth import router as auth_router
+from app.routers.calendar import router as calendar_router
+from app.routers.interop import router as interop_router
+from app.routers.notifications import router as notifications_router
+from app.routers.priority_rules import router as priority_rules_router
+from app.routers.reservations import router as reservations_router
+from app.routers.rooms import router as rooms_router
 
 app = FastAPI(
     title="UBMA R13 Patrimoine & Occupation des Salles API",
@@ -13,6 +19,12 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(rooms_router)
+app.include_router(reservations_router)
+app.include_router(priority_rules_router)
+app.include_router(notifications_router)
+app.include_router(calendar_router)
+app.include_router(interop_router)
 
 
 @app.get("/api/v1/health")
