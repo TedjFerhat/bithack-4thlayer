@@ -41,6 +41,15 @@ class User(Base):
         ForeignKey("property_units.id", ondelete="SET NULL"),
         nullable=True,
     )
+    totp_secret: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+    totp_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

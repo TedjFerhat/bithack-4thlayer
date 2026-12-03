@@ -12,6 +12,7 @@ class PropertyUnitType(str, enum.Enum):
 
 
 class UserRole(str, enum.Enum):
+    ADMIN = "ADMIN"
     A1 = "A1"
     A2 = "A2"
     A3 = "A3"
