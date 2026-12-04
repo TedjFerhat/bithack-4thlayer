@@ -6,7 +6,7 @@ import { BlocRoomDrawer } from "@/components/map/bloc-room-drawer";
 import { CampusMapbox } from "@/components/map/campus-mapbox";
 import { RoomFormModal } from "@/components/map/room-form-modal";
 import { useWorkspace } from "@/components/shell/workspace-context";
-import { BLOC_MAP_ANCHORS, type BlocMapAnchor } from "@/config/campus-map";
+import { BLOC_MAP_ANCHORS, type BuildingAnchorCode } from "@/config/campus-map";
 import {
   getPropertyUnitsApi,
   searchRoomsApi,
@@ -31,7 +31,7 @@ export default function CampusMapPage() {
   const [rooms, setRooms] = useState<RoomOut[]>([]);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [selectedBlocCode, setSelectedBlocCode] = useState<
-    BlocMapAnchor["code"] | null
+    BuildingAnchorCode | null
   >(null);
 
   const [roomModalOpen, setRoomModalOpen] = useState(false);
@@ -104,6 +104,12 @@ export default function CampusMapPage() {
 
           {BLOC_MAP_ANCHORS.map((anchor) => {
             const active = selectedBlocCode === anchor.code;
+            const pillLabel =
+              locale === "ar"
+                ? anchor.nameAr
+                : locale === "en"
+                  ? anchor.nameEn
+                  : anchor.name;
             return (
               <button
                 key={anchor.code}
@@ -115,7 +121,7 @@ export default function CampusMapPage() {
                     : "text-[var(--text-primary)]"
                 }`}
               >
-                {anchor.name}
+                {pillLabel}
               </button>
             );
           })}

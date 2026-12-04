@@ -1,16 +1,25 @@
 export const CAMPUS_CAMERA = {
-  center: [7.718, 36.814] as [number, number],
-  zoom: 17.3,
+  center: [7.71924, 36.81374] as [number, number],
+  zoom: 17.5,
   pitch: 45,
   bearing: -15,
 };
 
+export type BuildingAnchorCode =
+  | "BLOC-H"
+  | "BLOC-J"
+  | "BLOC-K"
+  | "DEPT-INFO"
+  | "DEPT-ELEC";
+
 export interface BlocMapAnchor {
-  code: "BLOC-H" | "BLOC-K" | "BLOC-J";
-  name: "Bloc H" | "Bloc K" | "Bloc J";
+  code: BuildingAnchorCode;
+  name: string;
+  nameAr: string;
+  nameEn: string;
   coordinates: [number, number];
   flyToZoom: number;
-  markerAnchor: "top-right" | "bottom-left" | "top-left";
+  markerAnchor: "top-right" | "bottom-left" | "top-left" | "bottom";
   markerOffset: [number, number];
 }
 
@@ -18,43 +27,52 @@ export const BLOC_MAP_ANCHORS: readonly BlocMapAnchor[] = [
   {
     code: "BLOC-H",
     name: "Bloc H",
-    coordinates: [7.719739, 36.812716],
-    flyToZoom: 19.2,
+    nameAr: "المبنى H",
+    nameEn: "Bloc H",
+    coordinates: [7.7188467, 36.813809],
+    flyToZoom: 18.5,
     markerAnchor: "bottom-left",
-    markerOffset: [-10, -14],
-  },
-  {
-    code: "BLOC-K",
-    name: "Bloc K",
-    coordinates: [7.71963, 36.812711],
-    flyToZoom: 19.2,
-    markerAnchor: "top-left",
-    markerOffset: [-26, 16],
+    markerOffset: [0, -6],
   },
   {
     code: "BLOC-J",
     name: "Bloc J",
-    coordinates: [7.719835, 36.812824],
-    flyToZoom: 19.2,
+    nameAr: "المبنى J",
+    nameEn: "Bloc J",
+    coordinates: [7.719526, 36.8135221],
+    flyToZoom: 19.1,
     markerAnchor: "bottom-left",
-    markerOffset: [20, -24],
-  },
-] as const;
-
-export const DEPARTMENT_LANDMARKS = [
-  {
-    id: "dept-info",
-    labelFr: "Département Informatique",
-    labelAr: "قسم الإعلام الآلي",
-    labelEn: "Computer Science Dept.",
-    coordinates: [7.719456, 36.812945] as [number, number],
+    markerOffset: [0, -6],
   },
   {
-    id: "dept-elec",
-    labelFr: "Département Électronique",
-    labelAr: "قسم الإلكترونيك",
-    labelEn: "Electronics Dept.",
-    coordinates: [7.718512, 36.814232] as [number, number],
+    code: "BLOC-K",
+    name: "Bloc K",
+    nameAr: "المبنى K",
+    nameEn: "Bloc K",
+    coordinates: [7.719703331910377, 36.81310691483757],
+    flyToZoom: 19.0,
+    markerAnchor: "bottom-left",
+    markerOffset: [0, -6],
+  },
+  {
+    code: "DEPT-INFO",
+    name: "Département Informatique",
+    nameAr: "قسم الإعلام الآلي",
+    nameEn: "Computer Science Dept.",
+    coordinates: [7.7186855, 36.8140651],
+    flyToZoom: 19.0,
+    markerAnchor: "bottom-left",
+    markerOffset: [0, -6],
+  },
+  {
+    code: "DEPT-ELEC",
+    name: "Département Électronique",
+    nameAr: "قسم الإلكترونيك",
+    nameEn: "Electronics Dept.",
+    coordinates: [7.719448, 36.8142105],
+    flyToZoom: 18.5,
+    markerAnchor: "bottom-left",
+    markerOffset: [0, -6],
   },
 ] as const;
 

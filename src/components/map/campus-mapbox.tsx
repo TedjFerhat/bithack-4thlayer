@@ -6,8 +6,7 @@ import "mapbox-gl/dist/mapbox-gl.css";
 import {
   BLOC_MAP_ANCHORS,
   CAMPUS_CAMERA,
-  DEPARTMENT_LANDMARKS,
-  type BlocMapAnchor,
+  type BuildingAnchorCode,
 } from "@/config/campus-map";
 import type { PropertyUnitOut, RoomOut } from "@/lib/api";
 import type { Locale } from "@/lib/i18n";
@@ -18,8 +17,8 @@ interface CampusMapboxProps {
   locale: Locale;
   buildings: PropertyUnitOut[];
   rooms: RoomOut[];
-  selectedBlocCode: BlocMapAnchor["code"] | null;
-  onSelectBloc: (code: BlocMapAnchor["code"]) => void;
+  selectedBlocCode: BuildingAnchorCode | null;
+  onSelectBloc: (code: BuildingAnchorCode) => void;
   missingTokenMessage: string;
 }
 
@@ -29,7 +28,9 @@ function add3DBuildingsLayer(map: mapboxgl.Map, theme: ThemeMode) {
   const labelLayerId = layers?.find(
     (layer) =>
       layer.type === "symbol" &&
-      Boolean((layer.layout as Record<string, unknown> | undefined)?.["text-field"]),
+      Boolean(
+        (layer.layout as Record<string, unknown> | undefined)?.["text-field"],
+      ),
   )?.id;
 
   if (!map.getSource("composite")) return;
@@ -175,16 +176,32 @@ export function CampusMapbox({
         (r) => r.status === "maintenance",
       ).length;
       const isSelected = selectedBlocCode === anchor.code;
+      const isDepartment = anchor.code.startsWith("DEPT-");
+
+      const displayName =
+        locale === "ar"
+          ? anchor.nameAr
+          : locale === "en"
+            ? anchor.nameEn
+            : anchor.name;
 
       const rootEl = document.createElement("button");
       rootEl.type = "button";
-      rootEl.setAttribute("aria-label", anchor.name);
-      rootEl.className = "group relative flex items-center gap-2 focus:outline-none";
+      rootEl.setAttribute("aria-label", displayName);
+      rootEl.className =
+        "group relative flex items-center gap-2 focus:outline-none";
 
       const dotEl = document.createElement("span");
-      dotEl.className = isSelected
-        ? "h-4 w-4 rounded-full border-2 border-white bg-[#10b981] shadow-[0_0_0_6px_rgba(16,185,129,0.28)]"
-        : "h-3.5 w-3.5 rounded-full border-2 border-white bg-[#0e8a4e] shadow-[0_0_0_4px_rgba(14,138,78,0.22)] transition group-hover:scale-110";
+      if (isSelected) {
+        dotEl.className =
+          "h-4 w-4 rounded-full border-2 border-white bg-[#10b981] shadow-[0_0_0_6px_rgba(16,185,129,0.28)]";
+      } else if (isDepartment) {
+        dotEl.className =
+          "h-3.5 w-3.5 rounded-full border-2 border-white bg-[#2563eb] shadow-[0_0_0_4px_rgba(37,99,235,0.24)] transition group-hover:scale-110";
+      } else {
+        dotEl.className =
+          "h-3.5 w-3.5 rounded-full border-2 border-white bg-[#0e8a4e] shadow-[0_0_0_4px_rgba(14,138,78,0.22)] transition group-hover:scale-110";
+      }
 
       const cardEl = document.createElement("div");
       cardEl.className = isSelected
@@ -194,11 +211,12 @@ export function CampusMapbox({
       const titleEl = document.createElement("span");
       titleEl.className =
         "font-mono text-xs font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap";
-      titleEl.textContent = anchor.name;
+      titleEl.textContent = displayName;
 
       const statsEl = document.createElement("span");
-      statsEl.className =
-        "tabular-nums rounded-md bg-[var(--ubma-emerald-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ubma-emerald)]";
+      statsEl.className = isDepartment
+        ? "tabular-nums rounded-md bg-[var(--ubma-blue-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ubma-blue)]"
+        : "tabular-nums rounded-md bg-[var(--ubma-emerald-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ubma-emerald)]";
       statsEl.textContent = `${availableCount}/${blocRooms.length}`;
 
       cardEl.appendChild(titleEl);
@@ -226,29 +244,6 @@ export function CampusMapbox({
         .setLngLat(anchor.coordinates)
         .addTo(map);
 
-      markersRef.current.push(marker);
-    }
-
-    for (const dept of DEPARTMENT_LANDMARKS) {
-      const el = document.createElement("div");
-      el.className =
-        "lg-chip pointer-events-none flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium text-[var(--ubma-blue)] shadow";
-      const dot = document.createElement("span");
-      dot.className = "h-2 w-2 rounded-full bg-[var(--ubma-blue)]";
-      const label = document.createElement("span");
-      label.className = "whitespace-nowrap";
-      label.textContent =
-        locale === "ar"
-          ? dept.labelAr
-          : locale === "en"
-            ? dept.labelEn
-            : dept.labelFr;
-      el.appendChild(dot);
-      el.appendChild(label);
-
-      const marker = new mapboxgl.Marker({ element: el, anchor: "bottom" })
-        .setLngLat(dept.coordinates)
-        .addTo(map);
       markersRef.current.push(marker);
     }
   }, [buildings, rooms, selectedBlocCode, locale]);

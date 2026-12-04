@@ -7,10 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import hash_password
 from app.db import async_session_factory, engine
 from app.models import (
-    ArbitrageProposal,
     MaintenanceTicket,
-    Notification,
-    PreventiveContract,
     PriorityRule,
     PropertyUnit,
     PropertyUnitType,
@@ -20,15 +17,6 @@ from app.models import (
     User,
     UserRole,
 )
-
-
-async def _wipe_operational_data(session: AsyncSession) -> None:
-    await session.execute(delete(ArbitrageProposal))
-    await session.execute(delete(MaintenanceTicket))
-    await session.execute(delete(PreventiveContract))
-    await session.execute(delete(Notification))
-    await session.execute(delete(Reservation))
-    await session.execute(delete(Room))
 
 
 async def _upsert_property_units(session: AsyncSession) -> dict[str, PropertyUnit]:
@@ -64,6 +52,16 @@ async def _upsert_property_units(session: AsyncSession) -> dict[str, PropertyUni
             "estimated_value": Decimal("980000000.00"),
         },
         {
+            "code": "BLOC-J",
+            "parent_code": "FAC-TECH",
+            "type": PropertyUnitType.BATIMENT,
+            "name": "Bloc J",
+            "surface_m2": Decimal("19500.00"),
+            "construction_year": 2008,
+            "condition_state": "bon",
+            "estimated_value": Decimal("1620000000.00"),
+        },
+        {
             "code": "BLOC-K",
             "parent_code": "FAC-TECH",
             "type": PropertyUnitType.BATIMENT,
@@ -74,14 +72,24 @@ async def _upsert_property_units(session: AsyncSession) -> dict[str, PropertyUni
             "estimated_value": Decimal("1350000000.00"),
         },
         {
-            "code": "BLOC-J",
+            "code": "DEPT-INFO",
             "parent_code": "FAC-TECH",
             "type": PropertyUnitType.BATIMENT,
-            "name": "Bloc J",
-            "surface_m2": Decimal("19500.00"),
-            "construction_year": 2008,
+            "name": "Département Informatique",
+            "surface_m2": Decimal("12400.00"),
+            "construction_year": 1998,
             "condition_state": "bon",
-            "estimated_value": Decimal("1620000000.00"),
+            "estimated_value": Decimal("1120000000.00"),
+        },
+        {
+            "code": "DEPT-ELEC",
+            "parent_code": "FAC-TECH",
+            "type": PropertyUnitType.BATIMENT,
+            "name": "Département Électronique",
+            "surface_m2": Decimal("11800.00"),
+            "construction_year": 1992,
+            "condition_state": "bon",
+            "estimated_value": Decimal("1040000000.00"),
         },
     ]
 
@@ -212,7 +220,6 @@ async def _upsert_priority_rules(
 
 async def seed_database() -> None:
     async with async_session_factory() as session:
-        await _wipe_operational_data(session)
         units_by_code = await _upsert_property_units(session)
         users_by_role = await _upsert_demo_users(session, units_by_code)
         await _cleanup_legacy_units(session)
