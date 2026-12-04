@@ -189,7 +189,7 @@ export function CampusMapbox({
       rootEl.type = "button";
       rootEl.setAttribute("aria-label", displayName);
       rootEl.className =
-        "group relative flex items-center gap-2 focus:outline-none";
+        "group relative flex flex-col items-center gap-1 focus:outline-none";
 
       const dotEl = document.createElement("span");
       if (isSelected) {
@@ -230,8 +230,8 @@ export function CampusMapbox({
         cardEl.appendChild(maintEl);
       }
 
-      rootEl.appendChild(dotEl);
       rootEl.appendChild(cardEl);
+      rootEl.appendChild(dotEl);
       rootEl.addEventListener("click", () => {
         onSelectBlocRef.current(anchor.code);
       });

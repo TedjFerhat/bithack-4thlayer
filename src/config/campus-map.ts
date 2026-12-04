@@ -1,6 +1,6 @@
 export const CAMPUS_CAMERA = {
-  center: [7.71924, 36.81374] as [number, number],
-  zoom: 17.5,
+  center: [7.718903, 36.813573] as [number, number],
+  zoom: 17.2,
   pitch: 45,
   bearing: -15,
 };
@@ -19,7 +19,7 @@ export interface BlocMapAnchor {
   nameEn: string;
   coordinates: [number, number];
   flyToZoom: number;
-  markerAnchor: "top-right" | "bottom-left" | "top-left" | "bottom";
+  markerAnchor: "center" | "bottom";
   markerOffset: [number, number];
 }
 
@@ -29,50 +29,50 @@ export const BLOC_MAP_ANCHORS: readonly BlocMapAnchor[] = [
     name: "Bloc H",
     nameAr: "المبنى H",
     nameEn: "Bloc H",
-    coordinates: [7.7188467, 36.813809],
-    flyToZoom: 18.5,
-    markerAnchor: "bottom-left",
-    markerOffset: [0, -6],
+    coordinates: [7.718922, 36.812763],
+    flyToZoom: 18.8,
+    markerAnchor: "center",
+    markerOffset: [0, 0],
   },
   {
     code: "BLOC-J",
     name: "Bloc J",
     nameAr: "المبنى J",
     nameEn: "Bloc J",
-    coordinates: [7.719526, 36.8135221],
-    flyToZoom: 19.1,
-    markerAnchor: "bottom-left",
-    markerOffset: [0, -6],
+    coordinates: [7.719828, 36.813363],
+    flyToZoom: 19.0,
+    markerAnchor: "center",
+    markerOffset: [0, 0],
   },
   {
     code: "BLOC-K",
     name: "Bloc K",
     nameAr: "المبنى K",
     nameEn: "Bloc K",
-    coordinates: [7.719703331910377, 36.81310691483757],
+    coordinates: [7.719516, 36.812838],
     flyToZoom: 19.0,
-    markerAnchor: "bottom-left",
-    markerOffset: [0, -6],
+    markerAnchor: "center",
+    markerOffset: [0, 0],
   },
   {
     code: "DEPT-INFO",
-    name: "Département Informatique",
+    name: "Dép. Informatique",
     nameAr: "قسم الإعلام الآلي",
-    nameEn: "Computer Science Dept.",
-    coordinates: [7.7186855, 36.8140651],
-    flyToZoom: 19.0,
-    markerAnchor: "bottom-left",
-    markerOffset: [0, -6],
+    nameEn: "CS Dept.",
+    coordinates: [7.717828, 36.813913],
+    flyToZoom: 18.8,
+    markerAnchor: "center",
+    markerOffset: [0, 0],
   },
   {
     code: "DEPT-ELEC",
-    name: "Département Électronique",
+    name: "Dép. Électronique",
     nameAr: "قسم الإلكترونيك",
-    nameEn: "Electronics Dept.",
-    coordinates: [7.719448, 36.8142105],
-    flyToZoom: 18.5,
-    markerAnchor: "bottom-left",
-    markerOffset: [0, -6],
+    nameEn: "Elec. Dept.",
+    coordinates: [7.718422, 36.814988],
+    flyToZoom: 18.8,
+    markerAnchor: "center",
+    markerOffset: [0, 0],
   },
 ] as const;
 
