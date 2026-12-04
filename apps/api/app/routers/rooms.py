@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -11,8 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_current_user, require_roles, write_audit_log
 from app.db import get_db
 from app.models import (
+    MaintenanceStatus,
+    MaintenanceTicket,
+    MaintenanceUrgency,
     PropertyUnit,
     PropertyUnitType,
+    R7BudgetStatus,
     Reservation,
     ReservationStatus,
     ReservationUsageType,
@@ -362,6 +366,166 @@ async def search_rooms(
     return RoomSearchResponse(items=items, total=total, cache_hit=False)
 
 
+class PassportAccessPass(BaseModel):
+    valid: bool
+    reservation_id: uuid.UUID
+    qr_access_token: uuid.UUID
+    usage_type: ReservationUsageType
+    start_time: datetime
+    end_time: datetime
+
+
+class PassportRoomSummary(BaseModel):
+    id: uuid.UUID
+    code: str
+    name: str
+    building_code: str
+    space_type: RoomSpaceType
+    max_capacity: int
+    equipment: dict[str, bool]
+    status: RoomStatus
+
+
+class RoomPassportResponse(BaseModel):
+    room: PassportRoomSummary
+    access_pass: Optional[PassportAccessPass] = None
+    active_tickets_count: int
+    next_exam_in_minutes: Optional[int] = None
+
+
+class RoomHistoryTicketItem(BaseModel):
+    id: uuid.UUID
+    ticket_number: str
+    description: str
+    urgency: MaintenanceUrgency
+    status: MaintenanceStatus
+    progress_pct: int
+    quote_amount: Optional[Decimal]
+    final_cost: Optional[Decimal]
+    r7_budget_status: R7BudgetStatus
+    created_at: datetime
+
+
+class RoomMaintenanceHistoryResponse(BaseModel):
+    room_id: uuid.UUID
+    room_code: str
+    room_status: RoomStatus
+    total_interventions: int
+    cumulative_quoted_dzd: Decimal
+    cumulative_final_cost_dzd: Decimal
+    tickets: list[RoomHistoryTicketItem]
+
+
+@router.get("/rooms/passport/{qr_passport_token}", response_model=RoomPassportResponse)
+async def get_room_passport(
+    qr_passport_token: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> RoomPassportResponse:
+    row = (
+        await db.execute(
+            select(Room, PropertyUnit)
+            .join(PropertyUnit, Room.building_id == PropertyUnit.id)
+            .where(Room.qr_passport_token == qr_passport_token)
+        )
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "PASSPORT_NOT_FOUND",
+                "message": "Passeport QR salle introuvable.",
+            },
+        )
+    room, building = row
+    now = datetime.now(timezone.utc)
+
+    caller_res = (
+        await db.execute(
+            select(Reservation)
+            .where(
+                and_(
+                    Reservation.room_id == room.id,
+                    Reservation.requester_id == current_user.id,
+                    Reservation.status == ReservationStatus.CONFIRMEE,
+                    Reservation.start_time <= now + timedelta(minutes=60),
+                    Reservation.end_time >= now,
+                )
+            )
+            .order_by(Reservation.start_time.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    access_pass: PassportAccessPass | None = None
+    if caller_res is not None:
+        access_pass = PassportAccessPass(
+            valid=(room.status == RoomStatus.DISPONIBLE),
+            reservation_id=caller_res.id,
+            qr_access_token=caller_res.qr_access_token,
+            usage_type=caller_res.usage_type,
+            start_time=caller_res.start_time,
+            end_time=caller_res.end_time,
+        )
+
+    active_tickets_count = int(
+        (
+            await db.scalar(
+                select(func.count(MaintenanceTicket.id)).where(
+                    and_(
+                        MaintenanceTicket.room_id == room.id,
+                        MaintenanceTicket.status.in_(
+                            [
+                                MaintenanceStatus.DECLARE,
+                                MaintenanceStatus.PLANIFIE,
+                                MaintenanceStatus.EN_COURS,
+                            ]
+                        ),
+                    )
+                )
+            )
+        )
+        or 0
+    )
+
+    next_exam = (
+        await db.execute(
+            select(Reservation)
+            .where(
+                and_(
+                    Reservation.room_id == room.id,
+                    Reservation.status == ReservationStatus.CONFIRMEE,
+                    Reservation.usage_type == ReservationUsageType.EXAMEN,
+                    Reservation.end_time > now,
+                )
+            )
+            .order_by(Reservation.start_time.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    next_exam_mins: int | None = None
+    if next_exam is not None:
+        next_exam_mins = max(
+            0, int((next_exam.start_time - now).total_seconds() // 60)
+        )
+
+    return RoomPassportResponse(
+        room=PassportRoomSummary(
+            id=room.id,
+            code=room.code,
+            name=room.name,
+            building_code=building.code,
+            space_type=room.space_type,
+            max_capacity=room.max_capacity,
+            equipment=room.equipment,
+            status=room.status,
+        ),
+        access_pass=access_pass,
+        active_tickets_count=active_tickets_count,
+        next_exam_in_minutes=next_exam_mins,
+    )
+
+
 @router.get("/rooms/{room_id}", response_model=RoomDetailOut)
 async def get_room_detail(
     room_id: uuid.UUID,
@@ -587,3 +751,66 @@ async def update_room(
         payload={"code": room.code, "status": room.status.value},
     )
     return _to_room_out(room)
+
+
+@router.get(
+    "/rooms/{room_id}/maintenance-history",
+    response_model=RoomMaintenanceHistoryResponse,
+)
+async def get_room_maintenance_history(
+    room_id: uuid.UUID,
+    current_user: User = Depends(
+        require_roles(UserRole.A3, UserRole.N1, UserRole.N2, UserRole.N3)
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> RoomMaintenanceHistoryResponse:
+    room = (
+        await db.execute(select(Room).where(Room.id == room_id))
+    ).scalar_one_or_none()
+    if room is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "ROOM_NOT_FOUND", "message": "Salle introuvable."},
+        )
+    tickets = (
+        (
+            await db.execute(
+                select(MaintenanceTicket)
+                .where(MaintenanceTicket.room_id == room.id)
+                .order_by(MaintenanceTicket.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cum_quoted = sum(
+        (t.quote_amount or Decimal("0.00") for t in tickets),
+        Decimal("0.00"),
+    )
+    cum_final = sum(
+        (t.final_cost or Decimal("0.00") for t in tickets),
+        Decimal("0.00"),
+    )
+    return RoomMaintenanceHistoryResponse(
+        room_id=room.id,
+        room_code=room.code,
+        room_status=room.status,
+        total_interventions=len(tickets),
+        cumulative_quoted_dzd=cum_quoted,
+        cumulative_final_cost_dzd=cum_final,
+        tickets=[
+            RoomHistoryTicketItem(
+                id=t.id,
+                ticket_number=t.ticket_number,
+                description=t.description,
+                urgency=t.urgency,
+                status=t.status,
+                progress_pct=t.progress_pct,
+                quote_amount=t.quote_amount,
+                final_cost=t.final_cost,
+                r7_budget_status=t.r7_budget_status,
+                created_at=t.created_at,
+            )
+            for t in tickets
+        ],
+    )

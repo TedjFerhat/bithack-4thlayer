@@ -45,6 +45,8 @@ skills/
 *.local.md
 
 apps/api/.venv/
+apps/api/uploads/*
+!apps/api/uploads/.gitkeep
 __pycache__/
 *.py[cod]
 .pytest_cache/

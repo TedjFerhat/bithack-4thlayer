@@ -28,6 +28,9 @@ from app.services.alternatives import (
     normalize_equipment_filter,
     room_has_equipment,
 )
+from app.services.domino_arbitrage import (
+    create_domino_proposal_for_reservation,
+)
 from app.services.notifications import create_user_notifications
 from app.services.realtime import (
     bump_rooms_cache_version,
@@ -410,35 +413,20 @@ async def create_reservation_core(
         db.add(incoming)
         await db.flush()
 
-        displaced_alternatives = await find_compatible_alternatives(
-            db,
-            target_room=room,
-            start_time=primary_displaced.start_time,
-            end_time=primary_displaced.end_time,
-            headcount=primary_displaced.headcount,
-            required_equipment=primary_displaced.required_equipment,
-        )
-
+        displaced_alternatives: list[AlternativeSlotOut] = []
         proposal_id: uuid.UUID | None = None
-        if displaced_alternatives:
-            best_alt = displaced_alternatives[0]
-            proposal = ArbitrageProposal(
+        for idx, displaced_item in enumerate(conflicts):
+            proposal, alts = await create_domino_proposal_for_reservation(
+                db,
                 trigger_type=ArbitrageTriggerType.PRIORITY_OVERRIDE,
                 trigger_ref_id=incoming.id,
-                displaced_reservation_id=primary_displaced.id,
-                proposed_room_id=best_alt.room_id,
-                proposed_start=best_alt.proposed_start,
-                proposed_end=best_alt.proposed_end,
-                ai_reasoning=(
-                    f"Priorité {usage_type.value} (rang {priority_rank}) supérieure à "
-                    f"{primary_displaced.usage_type.value} (rang {primary_displaced.priority_rank}). "
-                    f"Relocalisation proposée vers {best_alt.room_code}."
-                ),
-                status=ArbitrageStatus.PENDING,
+                trigger_label=usage_type.value,
+                displaced=displaced_item,
+                original_room=room,
             )
-            db.add(proposal)
-            await db.flush()
-            proposal_id = proposal.id
+            if idx == 0:
+                displaced_alternatives = alts
+                proposal_id = proposal.id if proposal is not None else None
 
         governance_ids = await _get_governance_user_ids(db)
         await create_user_notifications(

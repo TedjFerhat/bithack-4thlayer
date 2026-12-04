@@ -1,21 +1,33 @@
 from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from app.core.redis_client import get_redis_client
 from app.db import async_session_factory
+from app.routers.ai import router as ai_router
+from app.routers.arbitrage import router as arbitrage_router
 from app.routers.auth import router as auth_router
 from app.routers.calendar import router as calendar_router
 from app.routers.interop import router as interop_router
+from app.routers.maintenance import router as maintenance_router
 from app.routers.notifications import router as notifications_router
 from app.routers.priority_rules import router as priority_rules_router
+from app.routers.reports import router as reports_router
 from app.routers.reservations import router as reservations_router
 from app.routers.rooms import router as rooms_router
+from app.services.uploads import get_uploads_dir
 
 app = FastAPI(
     title="UBMA R13 Patrimoine & Occupation des Salles API",
     version="0.1.0",
     openapi_url="/api/v1/openapi.json",
     docs_url="/api/v1/docs",
+)
+
+app.mount(
+    "/uploads",
+    StaticFiles(directory=str(get_uploads_dir())),
+    name="uploads",
 )
 
 app.include_router(auth_router)
@@ -25,6 +37,10 @@ app.include_router(priority_rules_router)
 app.include_router(notifications_router)
 app.include_router(calendar_router)
 app.include_router(interop_router)
+app.include_router(maintenance_router)
+app.include_router(ai_router)
+app.include_router(arbitrage_router)
+app.include_router(reports_router)
 
 
 @app.get("/api/v1/health")
