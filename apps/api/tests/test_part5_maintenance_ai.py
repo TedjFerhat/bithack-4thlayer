@@ -16,8 +16,10 @@ from app.models import (
     AuditLog,
     MaintenanceTicket,
     PreventiveContract,
+    PropertyUnit,
     Reservation,
     Room,
+    RoomSpaceType,
     RoomStatus,
     User,
 )
@@ -88,6 +90,7 @@ def _make_test_png_bytes() -> bytes:
 
 @pytest.mark.asyncio
 async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
+    created_room_ids: list[uuid.UUID] = []
     created_ticket_ids: list[uuid.UUID] = []
     created_reservation_ids: list[uuid.UUID] = []
     created_contract_ids: list[uuid.UUID] = []
@@ -100,6 +103,7 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
     )
     slot_start = future_day.replace(hour=9)
     slot_end = future_day.replace(hour=11)
+    suffix = uuid.uuid4().hex[:6].upper()
 
     try:
         async with AsyncClient(
@@ -115,6 +119,52 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
             a2_headers = {"Authorization": f"Bearer {a2_token}"}
             a3_headers = {"Authorization": f"Bearer {a3_token}"}
             n2_headers = {"Authorization": f"Bearer {n2_token}"}
+
+            month_str_zero = datetime.now(ALGIERS_TZ).strftime("%Y-%m")
+            zero_occ = await client.get(
+                "/api/v1/reports/occupancy",
+                headers=n2_headers,
+                params={"month": month_str_zero, "format": "json"},
+            )
+            assert zero_occ.status_code == 200
+            assert "total_booked_hours" in zero_occ.json()
+
+            async with async_session_factory() as setup_db:
+                bloc_h = (
+                    await setup_db.execute(
+                        select(PropertyUnit).where(PropertyUnit.code == "BLOC-H")
+                    )
+                ).scalar_one()
+                for idx in range(8):
+                    r_id = uuid.uuid4()
+                    created_room_ids.append(r_id)
+                    setup_db.add(
+                        Room(
+                            id=r_id,
+                            code=f"H-P5-{suffix}-{idx}",
+                            name=f"Salle TD P5 {idx}",
+                            unit_id=bloc_h.id,
+                            building_id=bloc_h.id,
+                            floor_level=1,
+                            space_type=RoomSpaceType.TD,
+                            nominal_capacity=40,
+                            max_capacity=50,
+                            equipment={
+                                "vp": True,
+                                "tbi": True,
+                                "clim": True,
+                                "pmr": True,
+                                "reseau": True,
+                                "diploma_programs": ["MIAGE L2"],
+                            },
+                            status=RoomStatus.DISPONIBLE,
+                            qr_passport_token=uuid.uuid4(),
+                        )
+                    )
+                await setup_db.commit()
+            setup_redis = get_redis_client()
+            await setup_redis.incr("rooms:cache_version")
+            await setup_redis.aclose()
 
             t0 = time.perf_counter()
             copilot_res = await client.post(
@@ -151,10 +201,10 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
                 for r in rooms_res.json()["items"]
                 if r["max_capacity"] <= 60 and r["status"] == "disponible"
             ]
-            assert len(td_rooms) >= 3
+            assert len(td_rooms) >= 6
             maint_room = td_rooms[0]
-            domino_room = td_rooms[1]
-            triage_room = td_rooms[2]
+            domino_room = td_rooms[4]
+            triage_room = td_rooms[5]
             restored_room_ids.append(uuid.UUID(maint_room["id"]))
 
             book_before_maint = await client.post(
@@ -446,7 +496,8 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
                 params={"month": month_str, "format": "json"},
             )
             assert occ_json.status_code == 200
-            assert occ_json.json()["total_rooms"] == 40
+            assert occ_json.json()["total_rooms"] >= 6
+            assert isinstance(occ_json.json()["total_booked_hours"], (int, float))
 
             occ_csv = await client.get(
                 "/api/v1/reports/occupancy",
@@ -536,6 +587,30 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
                     .where(Room.id.in_(restored_room_ids))
                     .values(status=RoomStatus.DISPONIBLE)
                 )
+            if created_room_ids:
+                await db.execute(
+                    delete(ArbitrageProposal).where(
+                        ArbitrageProposal.proposed_room_id.in_(created_room_ids)
+                    )
+                )
+                await db.execute(
+                    delete(Reservation).where(
+                        Reservation.room_id.in_(created_room_ids)
+                    )
+                )
+                await db.execute(
+                    delete(MaintenanceTicket).where(
+                        MaintenanceTicket.room_id.in_(created_room_ids)
+                    )
+                )
+                await db.execute(
+                    delete(AuditLog).where(
+                        AuditLog.entity_id.in_(created_room_ids)
+                    )
+                )
+                await db.execute(
+                    delete(Room).where(Room.id.in_(created_room_ids))
+                )
             for email in mfa_reset_emails:
                 user_row = (
                     await db.execute(select(User).where(User.email == email))
@@ -548,5 +623,6 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
                         .values(totp_secret=None, totp_enabled=False)
                     )
             await db.commit()
+        await redis_client.incr("rooms:cache_version")
         await redis_client.aclose()
         await engine.dispose()

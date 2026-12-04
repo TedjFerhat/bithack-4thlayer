@@ -14,6 +14,12 @@ from app.models import (
 )
 
 ALGIERS_TZ = timezone(timedelta(hours=1))
+EQUIPMENT_FLAG_KEYS = ("vp", "tbi", "clim", "pmr", "reseau")
+
+
+def extract_boolean_equipment(raw_equipment: dict[str, Any] | None) -> dict[str, bool]:
+    raw = raw_equipment or {}
+    return {key: bool(raw.get(key, False)) for key in EQUIPMENT_FLAG_KEYS}
 
 
 class AlternativeSlotOut(BaseModel):
@@ -132,7 +138,7 @@ async def find_compatible_alternatives(
             building_id=room.building_id,
             space_type=room.space_type,
             max_capacity=room.max_capacity,
-            equipment=room.equipment,
+            equipment=extract_boolean_equipment(room.equipment),
             proposed_start=start_time,
             proposed_end=end_time,
             same_time_slot=True,
@@ -209,7 +215,7 @@ async def find_compatible_alternatives(
                     building_id=room.building_id,
                     space_type=room.space_type,
                     max_capacity=room.max_capacity,
-                    equipment=room.equipment,
+                    equipment=extract_boolean_equipment(room.equipment),
                     proposed_start=cand_start,
                     proposed_end=cand_end,
                     same_time_slot=False,

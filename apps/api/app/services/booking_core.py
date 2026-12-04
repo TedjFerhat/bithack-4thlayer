@@ -331,9 +331,12 @@ async def create_reservation_core(
                             reservation=to_reservation_out(replayed),
                         ),
                     )
+            fresh_room = (
+                await db.execute(select(Room).where(Room.id == room_id))
+            ).scalar_one()
             alternatives = await find_compatible_alternatives(
                 db,
-                target_room=room,
+                target_room=fresh_room,
                 start_time=start_time,
                 end_time=end_time,
                 headcount=headcount,
@@ -649,19 +652,27 @@ async def decide_reservation_core(
                     "message": "Seule une réservation au statut demandee peut être confirmée directement.",
                 },
             )
+        res_start = reservation.start_time
+        res_end = reservation.end_time
+        res_headcount = reservation.headcount
+        res_eq = dict(reservation.required_equipment or {})
+        target_room_id = room.id
         reservation.status = ReservationStatus.CONFIRMEE
         reservation.validated_by = actor.id
         try:
             await db.flush()
         except IntegrityError as exc:
             await db.rollback()
+            fresh_room = (
+                await db.execute(select(Room).where(Room.id == target_room_id))
+            ).scalar_one()
             alternatives = await find_compatible_alternatives(
                 db,
-                target_room=room,
-                start_time=reservation.start_time,
-                end_time=reservation.end_time,
-                headcount=reservation.headcount,
-                required_equipment=reservation.required_equipment,
+                target_room=fresh_room,
+                start_time=res_start,
+                end_time=res_end,
+                headcount=res_headcount,
+                required_equipment=res_eq,
             )
             raise _conflict_exception(
                 code="TIME_SLOT_CONFLICT",

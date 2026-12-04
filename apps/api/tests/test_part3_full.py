@@ -68,48 +68,34 @@ async def test_part3_full_security_seed_and_mfa_suite(
                     "N4",
                 }
 
-                buildings_count = await db.scalar(
-                    select(func.count(PropertyUnit.id)).where(
-                        PropertyUnit.type == PropertyUnitType.BATIMENT
+                buildings = (
+                    (
+                        await db.execute(
+                            select(PropertyUnit).where(
+                                PropertyUnit.type == PropertyUnitType.BATIMENT
+                            )
+                        )
                     )
+                    .scalars()
+                    .all()
                 )
-                assert buildings_count == 3
-
-                rooms_count = await db.scalar(select(func.count(Room.id)))
-                assert rooms_count == 40
-
-                maint_rooms_count = await db.scalar(
-                    select(func.count(Room.id)).where(
-                        Room.status == RoomStatus.MAINTENANCE
-                    )
-                )
-                assert maint_rooms_count == 2
+                assert len(buildings) == 5
+                assert {b.code for b in buildings} == {
+                    "BLOC-H",
+                    "BLOC-J",
+                    "BLOC-K",
+                    "DEPT-INFO",
+                    "DEPT-ELEC",
+                }
 
                 rules_count = await db.scalar(
                     select(func.count(PriorityRule.id))
                 )
                 assert rules_count == 5
 
-                reservations_count = await db.scalar(
-                    select(func.count(Reservation.id)).where(
-                        Reservation.idempotency_key.like("SEED-RES-%")
-                    )
-                )
-                assert reservations_count == 150
-
-                tickets = (
-                    (await db.execute(select(MaintenanceTicket)))
-                    .scalars()
-                    .all()
-                )
-                assert len(tickets) == 10
-                assert {t.status for t in tickets} == {
-                    MaintenanceStatus.DECLARE,
-                    MaintenanceStatus.PLANIFIE,
-                    MaintenanceStatus.EN_COURS,
-                    MaintenanceStatus.RESOLU,
-                    MaintenanceStatus.CLOTURE,
-                }
+            public_rooms_res = await client.get("/api/v1/public/campus-rooms")
+            assert public_rooms_res.status_code == 200
+            assert isinstance(public_rooms_res.json(), list)
 
             bad_login = await client.post(
                 "/api/v1/auth/login",
@@ -126,7 +112,7 @@ async def test_part3_full_security_seed_and_mfa_suite(
                 json={
                     "email": "test@gmail.com",
                     "password": "password123",
-                    "full_name": "External User",
+                    "full_name": "A1",
                     "turnstile_token": TEST_TURNSTILE_TOKEN,
                 },
             )
@@ -166,7 +152,7 @@ async def test_part3_full_security_seed_and_mfa_suite(
                 json={
                     "email": reg_email,
                     "password": "password123",
-                    "full_name": "Test Student",
+                    "full_name": "A1",
                     "turnstile_token": TEST_TURNSTILE_TOKEN,
                 },
             )

@@ -47,6 +47,7 @@ class OccupancyReportOut(BaseModel):
     available_hours_per_room: float
     total_rooms: int
     average_occupancy_pct: float
+    total_booked_hours: float = 0.0
     rooms: list[RoomOccupancyMetric]
     ghost_rooms: list[RoomOccupancyMetric]
     peak_hours_histogram: list[PeakHourBucket]
@@ -200,11 +201,14 @@ async def compute_occupancy_report(
         else 0.0
     )
 
+    total_booked = round(sum(m.booked_hours for m in room_metrics), 2)
+
     return OccupancyReportOut(
         month=month_str,
         available_hours_per_room=avail_hours,
         total_rooms=len(room_metrics),
         average_occupancy_pct=avg_occ,
+        total_booked_hours=total_booked,
         rooms=room_metrics,
         ghost_rooms=ghost_rooms,
         peak_hours_histogram=[
@@ -257,7 +261,9 @@ def render_occupancy_pdf(report: OccupancyReportOut) -> bytes:
     pdf.cell(
         0,
         10,
-        _ascii_safe(f"UBMA R13 - Rapport d'Occupation ({report.month})"),
+        _ascii_safe(
+            f"UBMAsys - Faculte de Technologie (UBMA) - Rapport d'Occupation ({report.month})"
+        ),
         new_x="LMARGIN",
         new_y="NEXT",
     )
@@ -484,7 +490,9 @@ def render_annual_state_pdf(report: AnnualStateReportOut) -> bytes:
     pdf.cell(
         0,
         10,
-        _ascii_safe(f"UBMA R13 - Etat Annuel du Patrimoine ({report.year})"),
+        _ascii_safe(
+            f"UBMAsys - Faculte de Technologie (UBMA) - Etat Annuel du Patrimoine ({report.year})"
+        ),
         new_x="LMARGIN",
         new_y="NEXT",
     )

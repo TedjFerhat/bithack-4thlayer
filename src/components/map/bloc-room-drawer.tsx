@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Projector,
+  QrCode,
   Users,
   Wind,
   Wrench,
@@ -25,6 +26,7 @@ import {
   type RoomSpaceType,
 } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { formatSpaceType } from "@/lib/formatters";
 
 const SPACE_TYPES: RoomSpaceType[] = [
   "amphitheatre",
@@ -56,6 +58,7 @@ interface BlocRoomDrawerProps {
   onAddRoom: (buildingId: string) => void;
   onEditRoom: (room: RoomOut) => void;
   onReserveRoom: (room: RoomOut) => void;
+  onOpenRoomQr: (room: RoomOut) => void;
   onRoomsChanged: () => void;
 }
 
@@ -67,9 +70,10 @@ export function BlocRoomDrawer({
   onAddRoom,
   onEditRoom,
   onReserveRoom,
+  onOpenRoomQr,
   onRoomsChanged,
 }: BlocRoomDrawerProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [spaceType, setSpaceType] = useState("");
   const [minCap, setMinCap] = useState("");
   const [eqFilter, setEqFilter] = useState<EquipmentKey[]>([]);
@@ -171,7 +175,7 @@ export function BlocRoomDrawer({
                 <option value="">{t("filterAllTypes")}</option>
                 {SPACE_TYPES.map((st) => (
                   <option key={st} value={st}>
-                    {st}
+                    {formatSpaceType(st, locale)}
                   </option>
                 ))}
               </select>
@@ -265,8 +269,8 @@ export function BlocRoomDrawer({
                           <span className="font-mono text-xs font-bold text-[var(--ubma-blue)]">
                             {room.code}
                           </span>
-                          <span className="rounded bg-[var(--glass-fill)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                            {room.space_type}
+                          <span className="rounded bg-[var(--glass-fill)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                            {formatSpaceType(room.space_type, locale)}
                           </span>
                         </div>
                         <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
@@ -322,6 +326,15 @@ export function BlocRoomDrawer({
                       >
                         <CalendarPlus className="h-3.5 w-3.5" />
                         <span>{t("reserveBtn")}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenRoomQr(room)}
+                        className="lg-chip inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-[var(--ubma-blue)]"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        <span>{t("qrRoomBtn")}</span>
                       </button>
 
                       <Link

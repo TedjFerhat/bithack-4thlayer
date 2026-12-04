@@ -6,11 +6,10 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useState,
   type ReactNode,
 } from "react";
 
-export type ThemeMode = "dark" | "light";
+export type ThemeMode = "light" | "dark";
 
 interface ThemeContextValue {
   theme: ThemeMode;
@@ -21,30 +20,16 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>("dark");
-
   useEffect(() => {
-    queueMicrotask(() => {
-      const saved = window.localStorage.getItem("r13_theme");
-      const initial: ThemeMode = saved === "light" ? "light" : "dark";
-      setThemeState(initial);
-      document.documentElement.setAttribute("data-theme", initial);
-    });
+    window.localStorage.removeItem("r13_theme");
+    document.documentElement.setAttribute("data-theme", "light");
   }, []);
 
-  const setTheme = useCallback((next: ThemeMode) => {
-    setThemeState(next);
-    window.localStorage.setItem("r13_theme", next);
-    document.documentElement.setAttribute("data-theme", next);
-  }, []);
+  const noop = useCallback(() => {}, []);
 
-  const toggleTheme = useCallback(() => {
-    setTheme(theme === "dark" ? "light" : "dark");
-  }, [theme, setTheme]);
-
-  const value = useMemo(
-    () => ({ theme, toggleTheme, setTheme }),
-    [theme, toggleTheme, setTheme],
+  const value = useMemo<ThemeContextValue>(
+    () => ({ theme: "light", toggleTheme: noop, setTheme: noop }),
+    [noop],
   );
 
   return (

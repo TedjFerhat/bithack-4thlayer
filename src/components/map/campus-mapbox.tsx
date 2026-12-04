@@ -20,6 +20,7 @@ interface CampusMapboxProps {
   selectedBlocCode: BuildingAnchorCode | null;
   onSelectBloc: (code: BuildingAnchorCode) => void;
   missingTokenMessage: string;
+  fullBleed?: boolean;
 }
 
 function add3DBuildingsLayer(map: mapboxgl.Map, theme: ThemeMode) {
@@ -78,6 +79,7 @@ export function CampusMapbox({
   selectedBlocCode,
   onSelectBloc,
   missingTokenMessage,
+  fullBleed = false,
 }: CampusMapboxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
@@ -104,6 +106,7 @@ export function CampusMapbox({
       pitch: CAMPUS_CAMERA.pitch,
       bearing: CAMPUS_CAMERA.bearing,
       antialias: true,
+      performanceMetricsCollection: false,
     });
 
     map.addControl(
@@ -197,10 +200,10 @@ export function CampusMapbox({
           "h-4 w-4 rounded-full border-2 border-white bg-[#10b981] shadow-[0_0_0_6px_rgba(16,185,129,0.28)]";
       } else if (isDepartment) {
         dotEl.className =
-          "h-3.5 w-3.5 rounded-full border-2 border-white bg-[#2563eb] shadow-[0_0_0_4px_rgba(37,99,235,0.24)] transition group-hover:scale-110";
+          "h-3.5 w-3.5 rounded-full border-2 border-white bg-[#0b4f8a] shadow-[0_0_0_4px_rgba(56,139,253,0.24)] transition";
       } else {
         dotEl.className =
-          "h-3.5 w-3.5 rounded-full border-2 border-white bg-[#0e8a4e] shadow-[0_0_0_4px_rgba(14,138,78,0.22)] transition group-hover:scale-110";
+          "h-3.5 w-3.5 rounded-full border-2 border-white bg-[#0e8a4e] shadow-[0_0_0_4px_rgba(14,138,78,0.22)] transition";
       }
 
       const cardEl = document.createElement("div");
@@ -259,7 +262,11 @@ export function CampusMapbox({
   return (
     <div
       ref={containerRef}
-      className="h-full min-h-[540px] w-full overflow-hidden rounded-3xl border border-[var(--glass-border-subtle)]"
+      className={
+        fullBleed
+          ? "relative z-0 h-full w-full overflow-hidden"
+          : "relative z-0 h-full min-h-[540px] w-full overflow-hidden rounded-3xl border border-[var(--glass-border-subtle)]"
+      }
     />
   );
 }

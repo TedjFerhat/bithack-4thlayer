@@ -14,8 +14,10 @@ from app.models import (
     ArbitrageProposal,
     AuditLog,
     Notification,
+    PropertyUnit,
     Reservation,
     Room,
+    RoomSpaceType,
     RoomStatus,
     User,
 )
@@ -81,6 +83,7 @@ async def _login_with_mfa(
 
 @pytest.mark.asyncio
 async def test_part4_core_m1_m2_m3_m5_flows() -> None:
+    created_room_ids: list[uuid.UUID] = []
     created_reservation_ids: list[uuid.UUID] = []
     created_audit_entity_ids: list[uuid.UUID] = []
     mfa_reset_emails = ["n1@univ-annaba.dz", "n2@univ-annaba.dz"]
@@ -90,8 +93,46 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
     )
     slot_start = future_day.replace(hour=9)
     slot_end = future_day.replace(hour=11)
+    suffix = uuid.uuid4().hex[:6].upper()
 
     try:
+        async with async_session_factory() as setup_db:
+            bloc_h = (
+                await setup_db.execute(
+                    select(PropertyUnit).where(PropertyUnit.code == "BLOC-H")
+                )
+            ).scalar_one()
+            for idx in range(8):
+                r_id = uuid.uuid4()
+                created_room_ids.append(r_id)
+                setup_db.add(
+                    Room(
+                        id=r_id,
+                        code=f"H-P4-{suffix}-{idx}",
+                        name=f"Salle TD P4 {idx}",
+                        unit_id=bloc_h.id,
+                        building_id=bloc_h.id,
+                        floor_level=1,
+                        space_type=RoomSpaceType.TD,
+                        nominal_capacity=40,
+                        max_capacity=50,
+                        equipment={
+                            "vp": True,
+                            "tbi": True,
+                            "clim": True,
+                            "pmr": True,
+                            "reseau": True,
+                            "diploma_programs": ["MIAGE L2"],
+                        },
+                        status=RoomStatus.DISPONIBLE,
+                        qr_passport_token=uuid.uuid4(),
+                    )
+                )
+            await setup_db.commit()
+        setup_redis = get_redis_client()
+        await setup_redis.incr("rooms:cache_version")
+        await setup_redis.aclose()
+
         async with AsyncClient(
             transport=ASGITransport(app=app),
             base_url="http://testserver",
@@ -136,11 +177,11 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
                 for r in search_body_1["items"]
                 if r["max_capacity"] <= 60 and r["status"] == "disponible"
             ]
-            assert len(td_rooms) >= 4
+            assert len(td_rooms) >= 7
             target_room = td_rooms[0]
-            race_room = td_rooms[1]
-            recur_room = td_rooms[2]
-            interop_room = td_rooms[3]
+            race_room = td_rooms[4]
+            recur_room = td_rooms[5]
+            interop_room = td_rooms[6]
 
             detail_res = await client.get(
                 f"/api/v1/rooms/{target_room['id']}", headers=a2_headers
@@ -454,6 +495,25 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
                         Reservation.id.in_(created_reservation_ids)
                     )
                 )
+            if created_room_ids:
+                await db.execute(
+                    delete(ArbitrageProposal).where(
+                        ArbitrageProposal.proposed_room_id.in_(created_room_ids)
+                    )
+                )
+                await db.execute(
+                    delete(Reservation).where(
+                        Reservation.room_id.in_(created_room_ids)
+                    )
+                )
+                await db.execute(
+                    delete(AuditLog).where(
+                        AuditLog.entity_id.in_(created_room_ids)
+                    )
+                )
+                await db.execute(
+                    delete(Room).where(Room.id.in_(created_room_ids))
+                )
             for email in mfa_reset_emails:
                 user_row = (
                     await db.execute(select(User).where(User.email == email))
@@ -466,5 +526,6 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
                         .values(totp_secret=None, totp_enabled=False)
                     )
             await db.commit()
+        await redis_client.incr("rooms:cache_version")
         await redis_client.aclose()
         await engine.dispose()

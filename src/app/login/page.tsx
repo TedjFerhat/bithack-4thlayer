@@ -3,20 +3,18 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, Lock, Mail, Moon, Sun } from "lucide-react";
+import { Lock, Mail } from "lucide-react";
 import { DemoAccountChips } from "@/components/auth/demo-account-chips";
 import { TotpMfaModal } from "@/components/auth/totp-mfa-modal";
 import { TurnstileWidget } from "@/components/auth/turnstile-widget";
 import { ApiError, loginApi, type AuthTokenResponse } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n, type Locale } from "@/lib/i18n";
-import { useTheme } from "@/lib/theme";
 
 const UBMA_DOMAIN_REGEX = /^[^\s@]+@univ-annaba\.dz$/i;
 
 export default function LoginPage() {
   const { t, locale, setLocale } = useI18n();
-  const { theme, toggleTheme } = useTheme();
   const { setSession } = useAuth();
   const router = useRouter();
 
@@ -81,12 +79,14 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-screen flex-col items-center justify-center px-4 py-8">
       <div className="mb-5 flex w-full max-w-xl items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]">
-            <Building2 className="h-5 w-5" />
-          </div>
+        <div className="flex items-center gap-3">
+          <img
+            src="/ubmasys-logo.png"
+            alt="UBMAsys"
+            className="h-11 w-auto shrink-0 object-contain"
+          />
           <div>
-            <p className="text-sm font-semibold text-[var(--text-primary)]">
+            <p className="font-display text-base font-bold tracking-tight text-[var(--text-primary)]">
               {t("brandTitle")}
             </p>
             <p className="text-xs text-[var(--text-muted)]">
@@ -109,18 +109,6 @@ export default function LoginPage() {
               {code}
             </button>
           ))}
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label="Theme"
-            className="lg-chip flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-secondary)]"
-          >
-            {theme === "dark" ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
-          </button>
         </div>
       </div>
 
@@ -182,7 +170,7 @@ export default function LoginPage() {
           </div>
 
           <TurnstileWidget
-            theme={theme}
+            theme="light"
             onVerify={setTurnstileToken}
             onExpire={() => setTurnstileToken("")}
           />

@@ -11,24 +11,23 @@ import {
   LogOut,
   MapPin,
   Menu,
-  Moon,
   Network,
+  QrCode,
   Search,
   Smartphone,
-  Sun,
   Wrench,
   X,
 } from "lucide-react";
 import { CopilotModal } from "@/components/copilot/copilot-modal";
+import { QrCodeModal } from "@/components/qr/qr-code-modal";
 import { NotificationsBell } from "@/components/shell/notifications-bell";
 import {
   useWorkspace,
   WorkspaceProvider,
 } from "@/components/shell/workspace-context";
-import { useAuth } from "@/lib/auth";
 import { type UserRole } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { useI18n, type Locale } from "@/lib/i18n";
-import { useTheme } from "@/lib/theme";
 
 interface NavItem {
   href: string;
@@ -82,11 +81,11 @@ function ShellInner({
 }) {
   const { user, logout, hasAnyRole } = useAuth();
   const { t, locale, setLocale } = useI18n();
-  const { theme, toggleTheme } = useTheme();
   const { openBookingDrawer } = useWorkspace();
   const pathname = usePathname();
   const router = useRouter();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileQrOpen, setMobileQrOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter(
     (item) => !item.allowedRoles || hasAnyRole(item.allowedRoles),
@@ -97,16 +96,23 @@ function ShellInner({
     router.replace("/login");
   }
 
+  const campusQrUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/campus`
+      : "http://localhost:3000/campus";
+
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
       <aside className="lg-panel hidden w-64 shrink-0 flex-col justify-between border-e border-[var(--glass-border-subtle)] p-4 lg:flex">
         <div className="space-y-6">
-          <div className="flex items-center gap-2.5 px-2">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]">
-              <MapPin className="h-5 w-5" />
-            </div>
+          <div className="flex items-center gap-3 px-2">
+            <img
+              src="/ubmasys-logo.png"
+              alt="UBMAsys"
+              className="h-9 w-auto shrink-0 object-contain"
+            />
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+              <p className="font-display truncate text-base font-bold tracking-tight text-[var(--text-primary)]">
                 {t("brandTitle")}
               </p>
               <p className="truncate text-[11px] text-[var(--text-muted)]">
@@ -183,9 +189,14 @@ function ShellInner({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <span className="lg-chip hidden rounded-lg px-2.5 py-1.5 font-mono text-xs font-semibold text-[var(--ubma-emerald)] sm:inline-flex">
-              {user?.role}
-            </span>
+            <button
+              type="button"
+              onClick={() => setMobileQrOpen(true)}
+              className="lg-chip inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-[var(--ubma-blue)] transition hover:border-[var(--ubma-blue)]"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t("qrMobileMapBtn")}</span>
+            </button>
 
             <NotificationsBell />
 
@@ -205,35 +216,35 @@ function ShellInner({
                 </button>
               ))}
             </div>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Theme"
-              className="lg-chip flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-secondary)]"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </button>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
+        <main
+          className={
+            pathname === "/map"
+              ? "relative flex-1 overflow-hidden"
+              : "mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6"
+          }
+        >
           {children}
         </main>
       </div>
 
       {mobileNavOpen ? (
-        <div className="fixed inset-0 z-50 flex bg-black/70 backdrop-blur-sm lg:hidden">
+        <div className="fixed inset-0 z-50 flex bg-slate-950/55 backdrop-blur-sm lg:hidden">
           <div className="lg-modal flex h-full w-72 flex-col justify-between p-4">
             <div className="space-y-5">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-[var(--text-primary)]">
-                  {t("brandTitle")}
-                </span>
+                <div className="flex items-center gap-2">
+                  <img
+                    src="/ubmasys-logo.png"
+                    alt="UBMAsys"
+                    className="h-8 w-auto object-contain"
+                  />
+                  <span className="font-display text-sm font-bold text-[var(--text-primary)]">
+                    {t("brandTitle")}
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setMobileNavOpen(false)}
@@ -293,6 +304,17 @@ function ShellInner({
           });
         }}
       />
+
+      <QrCodeModal
+        open={mobileQrOpen}
+        title={t("navCampus")}
+        codeLabel="CAMPUS-3D"
+        subtitle={t("brandSubtitle")}
+        qrValue={campusQrUrl}
+        downloadLabel={t("qrDownloadPng")}
+        printLabel={t("qrPrintPoster")}
+        onClose={() => setMobileQrOpen(false)}
+      />
     </div>
   );
 }
@@ -329,8 +351,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           role="status"
           aria-live="polite"
         >
-          <div className="lg-panel rounded-2xl px-6 py-4 text-xs text-[var(--text-secondary)]">
-            UBMA · R13
+          <div className="lg-panel rounded-2xl px-6 py-4 font-display text-xs font-semibold text-[var(--text-secondary)]">
+            UBMAsys
           </div>
         </div>
       )}

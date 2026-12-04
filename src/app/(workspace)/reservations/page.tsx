@@ -1,28 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  CalendarPlus,
-  Check,
-  CheckCircle2,
-  QrCode,
-  X,
-} from "lucide-react";
+import { CalendarPlus, Check, QrCode, X } from "lucide-react";
+import { QrCodeModal } from "@/components/qr/qr-code-modal";
 import { useWorkspace } from "@/components/shell/workspace-context";
 import {
   ApiError,
   decideReservationApi,
+  getApiBaseUrl,
   listReservationsApi,
   verifyReservationQrApi,
-  type QrVerifyResponse,
   type ReservationOut,
 } from "@/lib/api";
 import { isGovernanceRole, useAuth } from "@/lib/auth";
+import { formatReservationStatus, formatUsageType } from "@/lib/formatters";
 import { useI18n } from "@/lib/i18n";
 
 export default function ReservationsPage() {
   const { user } = useAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { openBookingDrawer, cachedRooms, bookingVersion } = useWorkspace();
 
   const [tab, setTab] = useState<"mine" | "validate">("mine");
@@ -30,7 +26,12 @@ export default function ReservationsPage() {
   const [pendingQueue, setPendingQueue] = useState<ReservationOut[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [qrResult, setQrResult] = useState<QrVerifyResponse | null>(null);
+  const [activeQrPass, setActiveQrPass] = useState<{
+    title: string;
+    codeLabel: string;
+    subtitle: string;
+    qrValue: string;
+  } | null>(null);
 
   const canValidate = isGovernanceRole(user?.role);
 
@@ -38,6 +39,14 @@ export default function ReservationsPage() {
     const map = new Map<string, string>();
     for (const r of cachedRooms) {
       map.set(r.id, `${r.code} · ${r.name}`);
+    }
+    return map;
+  }, [cachedRooms]);
+
+  const roomCodeOnlyById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of cachedRooms) {
+      map.set(r.id, r.code);
     }
     return map;
   }, [cachedRooms]);
@@ -90,12 +99,24 @@ export default function ReservationsPage() {
     }
   }
 
-  async function handleVerifyQr(token: string) {
+  async function handleOpenPassQr(res: ReservationOut) {
+    const verifyUrl = `${getApiBaseUrl()}/reservations/verify-qr/${res.qr_access_token}`;
+    const roomCode = roomCodeOnlyById.get(res.room_id) ?? res.room_id.slice(0, 8);
     try {
-      const verified = await verifyReservationQrApi(token);
-      setQrResult(verified);
-    } catch (err) {
-      setErrorMsg(err instanceof ApiError ? err.message : "QR invalide.");
+      const verified = await verifyReservationQrApi(res.qr_access_token);
+      setActiveQrPass({
+        title: res.motif,
+        codeLabel: verified.room.code,
+        subtitle: `${verified.window_state.toUpperCase()} · ${formatReservationStatus(verified.status, locale)} · ${res.start_time.slice(0, 16).replace("T", " ")}`,
+        qrValue: verifyUrl,
+      });
+    } catch {
+      setActiveQrPass({
+        title: res.motif,
+        codeLabel: roomCode,
+        subtitle: `${res.start_time.slice(0, 16).replace("T", " ")} → ${res.end_time.slice(11, 16)}`,
+        qrValue: verifyUrl,
+      });
     }
   }
 
@@ -103,7 +124,7 @@ export default function ReservationsPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[var(--text-primary)]">
             {t("navReservations")}
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
@@ -164,19 +185,19 @@ export default function ReservationsPage() {
             {t("calendarNoEvents")}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="lg-panel divide-y divide-[var(--glass-border-subtle)] overflow-hidden rounded-2xl">
             {myReservations.map((res) => (
               <article
                 key={res.id}
-                className="lg-panel flex flex-col justify-between gap-3 rounded-2xl p-4"
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
               >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-[var(--ubma-blue)]">
                       {roomById.get(res.room_id) ?? res.room_id.slice(0, 8)}
                     </span>
-                    <span className="lg-chip rounded-lg px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--text-primary)]">
-                      {res.status}
+                    <span className="rounded-md bg-[var(--glass-chip-fill)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                      {formatReservationStatus(res.status, locale)}
                     </span>
                   </div>
                   <p className="text-sm font-semibold text-[var(--text-primary)]">
@@ -185,26 +206,26 @@ export default function ReservationsPage() {
                   <p className="tabular-nums font-mono text-xs text-[var(--text-secondary)]">
                     {res.start_time.slice(0, 16).replace("T", " ")} →{" "}
                     {res.end_time.slice(11, 16)} · {res.headcount}{" "}
-                    {t("capacityLabel")} · {res.usage_type}
+                    {t("capacityLabel")} · {formatUsageType(res.usage_type, locale)}
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--glass-border-subtle)] pt-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleVerifyQr(res.qr_access_token)}
-                    className="lg-chip inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 font-mono text-xs font-medium text-[var(--ubma-emerald)]"
+                    onClick={() => void handleOpenPassQr(res)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] px-3 font-mono text-xs font-semibold text-[var(--ubma-emerald)]"
                   >
                     <QrCode className="h-3.5 w-3.5" />
-                    <span>{t("verifyQrBtn")}</span>
+                    <span>{t("bookingQrPass")}</span>
                   </button>
 
                   {res.status === "demandee" || res.status === "confirmee" ? (
                     <button
                       type="button"
                       disabled={busyId === res.id}
-                      onClick={() => handleDecision(res.id, "cancel")}
-                      className="lg-chip min-h-[36px] rounded-xl px-3 text-xs font-semibold text-[var(--ubma-crimson)] disabled:opacity-50"
+                      onClick={() => void handleDecision(res.id, "cancel")}
+                      className="min-h-[36px] rounded-xl border border-[var(--glass-border-subtle)] px-3 text-xs font-semibold text-[var(--ubma-crimson)] disabled:opacity-50"
                     >
                       {t("cancelBooking")}
                     </button>
@@ -219,19 +240,19 @@ export default function ReservationsPage() {
           {t("calendarNoEvents")}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="lg-panel divide-y divide-[var(--glass-border-subtle)] overflow-hidden rounded-2xl">
           {pendingQueue.map((res) => (
             <article
               key={res.id}
-              className="lg-panel flex flex-col justify-between gap-3 rounded-2xl p-4"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
             >
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-2">
                   <span className="font-mono text-xs font-bold text-[var(--ubma-blue)]">
                     {roomById.get(res.room_id) ?? res.room_id.slice(0, 8)}
                   </span>
-                  <span className="rounded-lg bg-[var(--ubma-gold-soft)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--ubma-gold)]">
-                    {res.usage_type}
+                  <span className="rounded-lg bg-[var(--ubma-gold-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ubma-gold)]">
+                    {formatUsageType(res.usage_type, locale)}
                   </span>
                 </div>
                 <p className="text-sm font-semibold text-[var(--text-primary)]">
@@ -244,12 +265,12 @@ export default function ReservationsPage() {
                 </p>
               </div>
 
-              <div className="flex items-center justify-end gap-2 border-t border-[var(--glass-border-subtle)] pt-3">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={busyId === res.id}
-                  onClick={() => handleDecision(res.id, "refuse")}
-                  className="lg-chip inline-flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-semibold text-[var(--ubma-crimson)]"
+                  onClick={() => void handleDecision(res.id, "refuse")}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[var(--glass-border-subtle)] px-3 text-xs font-semibold text-[var(--ubma-crimson)]"
                 >
                   <X className="h-3.5 w-3.5" />
                   <span>{t("arbitrageRefuse")}</span>
@@ -257,7 +278,7 @@ export default function ReservationsPage() {
                 <button
                   type="button"
                   disabled={busyId === res.id}
-                  onClick={() => handleDecision(res.id, "confirm")}
+                  onClick={() => void handleDecision(res.id, "confirm")}
                   className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[var(--ubma-emerald-strong)] px-3 text-xs font-semibold text-white"
                 >
                   <Check className="h-3.5 w-3.5" />
@@ -269,41 +290,16 @@ export default function ReservationsPage() {
         </div>
       )}
 
-      {qrResult ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="lg-modal w-full max-w-md space-y-4 rounded-3xl p-6">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[var(--ubma-emerald)]">
-                <CheckCircle2 className="h-5 w-5" />
-                <h2 className="text-base font-semibold">
-                  {t("bookingQrPass")}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setQrResult(null)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-1.5 rounded-2xl border border-[var(--glass-border-subtle)] p-4 text-xs">
-              <p className="font-mono font-bold text-[var(--ubma-blue)]">
-                {qrResult.room.code} — {qrResult.room.name}
-              </p>
-              <p className="text-[var(--text-primary)]">{qrResult.motif}</p>
-              <p className="tabular-nums font-mono text-[var(--text-secondary)]">
-                {qrResult.window_state} · {qrResult.status} ·{" "}
-                {qrResult.requester_role}
-              </p>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <QrCodeModal
+        open={Boolean(activeQrPass)}
+        title={activeQrPass?.title ?? ""}
+        codeLabel={activeQrPass?.codeLabel ?? ""}
+        subtitle={activeQrPass?.subtitle}
+        qrValue={activeQrPass?.qrValue ?? ""}
+        downloadLabel={t("qrDownloadPng")}
+        printLabel={t("qrPrintPoster")}
+        onClose={() => setActiveQrPass(null)}
+      />
     </div>
   );
 }

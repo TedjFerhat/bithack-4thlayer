@@ -694,3 +694,394 @@ export async function copilotSearchApi(
     body: { query, locale },
   });
 }
+
+export type MaintenanceUrgency = "basse" | "moyenne" | "haute" | "critique";
+export type MaintenanceStatus =
+  | "declare"
+  | "planifie"
+  | "en_cours"
+  | "resolu"
+  | "cloture";
+export type MaintenanceProviderType = "interne" | "externe";
+export type R7BudgetStatus = "pending" | "approved" | "rejected";
+
+export interface PublicCampusRoomOut {
+  id: string;
+  code: string;
+  name: string;
+  building_code: string;
+  building_name: string;
+  floor_level: number;
+  space_type: RoomSpaceType;
+  max_capacity: number;
+  equipment: Record<string, boolean>;
+  diploma_programs: string[];
+  status: RoomStatus;
+  qr_passport_token: string;
+}
+
+export interface RoomPassportResponse {
+  room: {
+    id: string;
+    code: string;
+    name: string;
+    building_code: string;
+    building_name: string;
+    space_type: RoomSpaceType;
+    max_capacity: number;
+    equipment: Record<string, boolean>;
+    diploma_programs: string[];
+    status: RoomStatus;
+  };
+  access_pass: {
+    valid: boolean;
+    reservation_id: string;
+    qr_access_token: string;
+    usage_type: ReservationUsageType;
+    start_time: string;
+    end_time: string;
+  } | null;
+  active_tickets_count: number;
+  next_exam_in_minutes: number | null;
+}
+
+export interface VisionTriageResponse {
+  provider: string;
+  room_id: string;
+  room_code: string;
+  fault_category: string;
+  description_fr: string;
+  urgency: MaintenanceUrgency;
+  exam_escalation_flag: boolean;
+  upcoming_session_type?: string | null;
+  photo_url?: string | null;
+  r7_estimated_cost: string;
+  r7_budget_precheck: "approved" | "review_needed";
+}
+
+export interface TimelineStepOut {
+  step: string;
+  timestamp: string;
+  progress_pct?: number | null;
+  actor_id?: string | null;
+}
+
+export interface MaintenanceTicketOut {
+  id: string;
+  ticket_number: string;
+  room_id: string;
+  room_code?: string | null;
+  reporter_id: string;
+  description: string;
+  photos: Array<{ url: string; mime_type?: string; captured_at?: string }>;
+  urgency: MaintenanceUrgency;
+  status: MaintenanceStatus;
+  progress_pct: number;
+  provider_type?: MaintenanceProviderType | null;
+  provider_name?: string | null;
+  quote_amount?: string | null;
+  final_cost?: string | null;
+  r7_budget_status?: R7BudgetStatus | null;
+  scheduled_start?: string | null;
+  scheduled_end?: string | null;
+  ai_triage_result?: Record<string, unknown> | null;
+  exam_escalation_flag: boolean;
+  created_at: string;
+  updated_at: string;
+  timeline: TimelineStepOut[];
+}
+
+export interface BudgetCheckResponse {
+  ticket_id: string;
+  quote_amount: string;
+  r7_budget_status: R7BudgetStatus;
+  approved: boolean;
+  r7_reference: string;
+  reason: string;
+}
+
+export interface OccupancyReportResponse {
+  month: string;
+  available_hours_per_room: number;
+  total_rooms: number;
+  average_occupancy_pct: number;
+  total_booked_hours: number;
+  rooms: Array<{
+    room_id: string;
+    room_code: string;
+    room_name: string;
+    space_type: RoomSpaceType;
+    status: RoomStatus;
+    booked_hours: number;
+    occupancy_rate_pct: number;
+    reservations_count: number;
+  }>;
+  ghost_rooms: Array<{
+    room_id: string;
+    room_code: string;
+    room_name: string;
+    occupancy_rate_pct: number;
+  }>;
+  peak_hours_histogram: Array<{
+    hour: string;
+    confirmed_slots: number;
+  }>;
+}
+
+export interface HeritageUnitNode {
+  id: string;
+  code: string;
+  name: string;
+  type: string;
+  surface_m2?: string | null;
+  condition_state?: string | null;
+  estimated_value?: string | null;
+  rooms_count: number;
+  maintenance_rooms_count: number;
+  cumulative_maintenance_cost_dzd: string;
+  rooms: Array<{
+    id: string;
+    code: string;
+    name: string;
+    space_type: RoomSpaceType;
+    max_capacity: number;
+    status: RoomStatus;
+    cumulative_maintenance_cost_dzd: string;
+  }>;
+  children: HeritageUnitNode[];
+}
+
+export interface AnnualStateReportResponse {
+  year: number;
+  total_units: number;
+  total_rooms: number;
+  maintenance_rooms: number;
+  total_surface_m2: string;
+  total_estimated_value_dzd: string;
+  units_by_condition: Record<string, number>;
+  incurred_final_cost_dzd: string;
+  approved_quotes_pending_completion_dzd: string;
+  pending_r7_quotes_dzd: string;
+  preventive_reserve_dzd: string;
+  estimated_annual_budget_dzd: string;
+  priority_works: Array<{
+    kind: string;
+    reference: string;
+    description: string;
+    urgency: string;
+    estimated_cost_dzd: string;
+  }>;
+}
+
+export async function fetchPublicCampusRoomsApi(params: {
+  q?: string;
+  building_code?: string;
+  diploma?: string;
+} = {}) {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set("q", params.q);
+  if (params.building_code) qs.set("building_code", params.building_code);
+  if (params.diploma) qs.set("diploma", params.diploma);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await apiRequest<PublicCampusRoomOut[]>(
+    `/public/campus-rooms${suffix}`,
+    { token: null },
+  );
+  return res.data;
+}
+
+export async function getRoomPassportApi(token: string) {
+  const res = await apiRequest<RoomPassportResponse>(
+    `/rooms/passport/${encodeURIComponent(token)}`,
+  );
+  return res.data;
+}
+
+export async function visionTriageApi(formData: FormData) {
+  const baseUrl = getApiBaseUrl();
+  const token = getStoredAccessToken();
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const response = await fetch(`${baseUrl}/ai/vision-triage`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+  const body = await response.json();
+  if (!response.ok) {
+    throw parseApiError(response.status, body);
+  }
+  return body as VisionTriageResponse;
+}
+
+export async function createMaintenanceTicketApi(formData: FormData) {
+  const baseUrl = getApiBaseUrl();
+  const token = getStoredAccessToken();
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const response = await fetch(`${baseUrl}/maintenance/tickets`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+  const body = await response.json();
+  if (!response.ok) {
+    throw parseApiError(response.status, body);
+  }
+  return body as {
+    receipt_confirmed: boolean;
+    receipt_reference: string;
+    ticket: MaintenanceTicketOut;
+  };
+}
+
+export async function listMaintenanceTicketsApi() {
+  const res = await apiRequest<MaintenanceTicketOut[]>("/maintenance/tickets");
+  return res.data;
+}
+
+export async function getMaintenanceTicketApi(id: string) {
+  const res = await apiRequest<MaintenanceTicketOut>(
+    `/maintenance/tickets/${id}`,
+  );
+  return res.data;
+}
+
+export async function planMaintenanceTicketApi(
+  id: string,
+  payload: {
+    scheduled_start?: string;
+    scheduled_end?: string;
+    provider_type: MaintenanceProviderType;
+    provider_name?: string;
+    quote_amount?: string;
+  },
+) {
+  const res = await apiRequest<{
+    ticket: MaintenanceTicketOut;
+    room_status: RoomStatus;
+    impacted_reservations_count: number;
+  }>(`/maintenance/tickets/${id}/plan`, {
+    method: "POST",
+    body: payload,
+  });
+  return res.data;
+}
+
+export async function progressMaintenanceTicketApi(
+  id: string,
+  payload: {
+    status: "en_cours" | "resolu" | "cloture";
+    progress_pct?: number;
+    final_cost?: string;
+    note?: string;
+  },
+) {
+  const res = await apiRequest<MaintenanceTicketOut>(
+    `/maintenance/tickets/${id}/progress`,
+    { method: "PATCH", body: payload },
+  );
+  return res.data;
+}
+
+export async function budgetCheckMaintenanceTicketApi(
+  id: string,
+  quote_amount?: string,
+) {
+  const res = await apiRequest<BudgetCheckResponse>(
+    `/maintenance/tickets/${id}/budget-check`,
+    { method: "POST", body: quote_amount ? { quote_amount } : {} },
+  );
+  return res.data;
+}
+
+export interface InteropRoomAvailability {
+  room_id: string;
+  room_code: string;
+  availability: "libre" | "occupe" | "maintenance";
+  max_capacity: number;
+  conflicts: Array<{
+    reservation_id: string;
+    usage_type: ReservationUsageType;
+    priority_rank: number;
+    start_time: string;
+    end_time: string;
+    source: string;
+  }>;
+}
+
+export async function interopAvailabilityApi(payload: {
+  start_time: string;
+  end_time: string;
+  min_capacity?: number;
+  equipment?: string[];
+  room_ids?: string[];
+}) {
+  return apiRequest<{
+    start_time: string;
+    end_time: string;
+    rooms: InteropRoomAvailability[];
+  }>("/interop/availability", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function interopReserveApi(
+  payload: {
+    source: "R2" | "R6";
+    room_id: string;
+    start_time: string;
+    end_time: string;
+    motif: string;
+    usage_type: ReservationUsageType;
+    headcount: number;
+    required_equipment: Record<string, boolean>;
+  },
+  idempotencyKey: string,
+) {
+  return apiRequest<ReservationCreateOutcome>("/interop/reservations", {
+    method: "POST",
+    body: payload,
+    idempotencyKey,
+  });
+}
+
+export async function getOccupancyReportApi(month: string) {
+  const res = await apiRequest<OccupancyReportResponse>(
+    `/reports/occupancy?month=${encodeURIComponent(month)}&format=json`,
+  );
+  return res.data;
+}
+
+export async function getHeritageTreeApi() {
+  const res = await apiRequest<HeritageUnitNode[]>("/heritage/tree");
+  return res.data;
+}
+
+export async function getAnnualStateReportApi(year: number) {
+  const res = await apiRequest<AnnualStateReportResponse>(
+    `/reports/annual-state?year=${year}&format=json`,
+  );
+  return res.data;
+}
+
+export async function downloadReportBlobApi(path: string, filename: string) {
+  const baseUrl = getApiBaseUrl();
+  const token = getStoredAccessToken();
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const response = await fetch(`${baseUrl}${path}`, { headers });
+  if (!response.ok) {
+    throw new Error(`Export failed (${response.status})`);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}

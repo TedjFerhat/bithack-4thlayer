@@ -3,12 +3,18 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, exists, func, not_, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.security import get_current_user, require_roles, write_audit_log
+from app.core.security import (
+    decode_jwt_token,
+    get_current_user,
+    require_roles,
+    write_audit_log,
+)
 from app.db import get_db
 from app.models import (
     MaintenanceStatus,
@@ -35,7 +41,24 @@ from app.services.realtime import (
 
 router = APIRouter(prefix="/api/v1", tags=["M1 · Patrimoine & Salles"])
 
+_bearer_optional = HTTPBearer(auto_error=False)
+
 ALLOWED_EQUIPMENT_FLAGS = frozenset({"vp", "tbi", "clim", "pmr", "reseau"})
+
+
+class PublicCampusRoomOut(BaseModel):
+    id: uuid.UUID
+    code: str
+    name: str
+    building_code: str
+    building_name: str
+    floor_level: int
+    space_type: RoomSpaceType
+    max_capacity: int
+    equipment: dict[str, bool]
+    diploma_programs: list[str] = Field(default_factory=list)
+    status: RoomStatus
+    qr_passport_token: uuid.UUID
 
 
 class PropertyUnitOut(BaseModel):
@@ -424,9 +447,11 @@ class PassportRoomSummary(BaseModel):
     code: str
     name: str
     building_code: str
+    building_name: str = ""
     space_type: RoomSpaceType
     max_capacity: int
     equipment: dict[str, bool]
+    diploma_programs: list[str] = Field(default_factory=list)
     status: RoomStatus
 
 
@@ -460,12 +485,84 @@ class RoomMaintenanceHistoryResponse(BaseModel):
     tickets: list[RoomHistoryTicketItem]
 
 
+@router.get("/public/campus-rooms", response_model=list[PublicCampusRoomOut])
+async def list_public_campus_rooms(
+    q: Optional[str] = Query(default=None, max_length=120),
+    building_code: Optional[str] = Query(default=None, max_length=32),
+    diploma: Optional[str] = Query(default=None, max_length=120),
+    db: AsyncSession = Depends(get_db),
+) -> list[PublicCampusRoomOut]:
+    rows = (
+        await db.execute(
+            select(Room, PropertyUnit)
+            .join(PropertyUnit, Room.building_id == PropertyUnit.id)
+            .order_by(PropertyUnit.code.asc(), Room.code.asc())
+        )
+    ).all()
+
+    q_norm = q.strip().lower() if q and q.strip() else None
+    b_norm = (
+        building_code.strip().upper()
+        if building_code and building_code.strip()
+        else None
+    )
+    d_norm = diploma.strip().lower() if diploma and diploma.strip() else None
+
+    results: list[PublicCampusRoomOut] = []
+    for room, building in rows:
+        eq_flags, diplomas = _extract_equipment_and_diplomas(room.equipment)
+        if b_norm and building.code.upper() != b_norm:
+            continue
+        if d_norm and not any(d_norm in item.lower() for item in diplomas):
+            continue
+        if q_norm:
+            haystack = " ".join(
+                [
+                    room.code,
+                    room.name,
+                    building.code,
+                    building.name,
+                    *diplomas,
+                ]
+            ).lower()
+            if q_norm not in haystack:
+                continue
+        results.append(
+            PublicCampusRoomOut(
+                id=room.id,
+                code=room.code,
+                name=room.name,
+                building_code=building.code,
+                building_name=building.name,
+                floor_level=room.floor_level,
+                space_type=room.space_type,
+                max_capacity=room.max_capacity,
+                equipment=eq_flags,
+                diploma_programs=diplomas,
+                status=room.status,
+                qr_passport_token=room.qr_passport_token,
+            )
+        )
+    return results
+
+
 @router.get("/rooms/passport/{qr_passport_token}", response_model=RoomPassportResponse)
 async def get_room_passport(
     qr_passport_token: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_optional),
     db: AsyncSession = Depends(get_db),
 ) -> RoomPassportResponse:
+    caller_user_id: uuid.UUID | None = None
+    if credentials is not None:
+        try:
+            claims = decode_jwt_token(credentials.credentials)
+            if claims.get("token_use") == "access" and isinstance(
+                claims.get("sub"), str
+            ):
+                caller_user_id = uuid.UUID(claims["sub"])
+        except Exception:
+            caller_user_id = None
+
     row = (
         await db.execute(
             select(Room, PropertyUnit)
@@ -484,22 +581,24 @@ async def get_room_passport(
     room, building = row
     now = datetime.now(timezone.utc)
 
-    caller_res = (
-        await db.execute(
-            select(Reservation)
-            .where(
-                and_(
-                    Reservation.room_id == room.id,
-                    Reservation.requester_id == current_user.id,
-                    Reservation.status == ReservationStatus.CONFIRMEE,
-                    Reservation.start_time <= now + timedelta(minutes=60),
-                    Reservation.end_time >= now,
+    caller_res = None
+    if caller_user_id is not None:
+        caller_res = (
+            await db.execute(
+                select(Reservation)
+                .where(
+                    and_(
+                        Reservation.room_id == room.id,
+                        Reservation.requester_id == caller_user_id,
+                        Reservation.status == ReservationStatus.CONFIRMEE,
+                        Reservation.start_time <= now + timedelta(minutes=60),
+                        Reservation.end_time >= now,
+                    )
                 )
+                .order_by(Reservation.start_time.asc())
+                .limit(1)
             )
-            .order_by(Reservation.start_time.asc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
 
     access_pass: PassportAccessPass | None = None
     if caller_res is not None:
@@ -553,15 +652,18 @@ async def get_room_passport(
             0, int((next_exam.start_time - now).total_seconds() // 60)
         )
 
+    eq_flags, diplomas = _extract_equipment_and_diplomas(room.equipment)
     return RoomPassportResponse(
         room=PassportRoomSummary(
             id=room.id,
             code=room.code,
             name=room.name,
             building_code=building.code,
+            building_name=building.name,
             space_type=room.space_type,
             max_capacity=room.max_capacity,
-            equipment=room.equipment,
+            equipment=eq_flags,
+            diploma_programs=diplomas,
             status=room.status,
         ),
         access_pass=access_pass,

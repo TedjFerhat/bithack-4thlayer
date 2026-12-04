@@ -18,11 +18,12 @@ import {
   type ReservationOut,
 } from "@/lib/api";
 import { isGovernanceRole, useAuth } from "@/lib/auth";
+import { formatTriggerType } from "@/lib/formatters";
 import { useI18n } from "@/lib/i18n";
 
 export default function ArbitragePage() {
   const { user } = useAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const [proposals, setProposals] = useState<ArbitrageProposalDetailOut[]>([]);
   const [pendingRes, setPendingRes] = useState<ReservationOut[]>([]);
@@ -141,19 +142,19 @@ export default function ArbitragePage() {
                         : "bg-[var(--ubma-gold-soft)] text-[var(--ubma-gold)]"
                     }`}
                   >
-                    {prop.trigger_type}
+                    {formatTriggerType(prop.trigger_type, locale)}
                   </span>
                   <span className="tabular-nums font-mono text-xs text-[var(--text-muted)]">
                     {prop.displaced_headcount} {t("capacityLabel")}
                   </span>
                 </div>
-                <span className="lg-chip rounded-lg px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                   {prop.same_building ? t("sameBuilding") : t("otherBuilding")}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 items-center gap-3 md:grid-cols-[1fr_auto_1fr]">
-                <div className="lg-chip rounded-xl p-3">
+              <div className="grid grid-cols-1 items-center gap-3 border-y border-[var(--glass-border-subtle)] py-3 md:grid-cols-[1fr_auto_1fr]">
+                <div className="px-1">
                   <p className="font-mono text-xs font-bold text-[var(--ubma-crimson)]">
                     {prop.original_room_code}
                   </p>
@@ -169,7 +170,7 @@ export default function ArbitragePage() {
                   <ArrowRight className="h-5 w-5 rtl:rotate-180" />
                 </div>
 
-                <div className="lg-chip rounded-xl border-[var(--ubma-emerald)] p-3">
+                <div className="border-s border-[var(--ubma-emerald)] ps-3">
                   <p className="font-mono text-xs font-bold text-[var(--ubma-emerald)]">
                     {prop.proposed_room_code} ({prop.proposed_room_max_capacity}{" "}
                     {t("capacityLabel")})
@@ -181,7 +182,7 @@ export default function ArbitragePage() {
                 </div>
               </div>
 
-              <p className="rounded-xl border border-[var(--glass-border-subtle)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                 {prop.ai_reasoning}
               </p>
 

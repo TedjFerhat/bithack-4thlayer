@@ -19,6 +19,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
+import { formatReservationStatus, formatUsageType } from "@/lib/formatters";
 import { useCalendarSse } from "@/lib/use-calendar-sse";
 
 type CalendarViewMode = "day" | "week" | "month";
@@ -28,43 +29,36 @@ const LEGEND_ITEMS = [
     key: "cours_regulier",
     label: "Cours régulier",
     dot: "bg-[var(--ubma-blue)]",
-    border: "border-s-4 border-s-[var(--ubma-blue)]",
   },
   {
     key: "examen",
     label: "Examen",
     dot: "bg-[var(--ubma-gold)]",
-    border: "border-s-4 border-s-[var(--ubma-gold)]",
   },
   {
     key: "en_arbitrage",
     label: "En arbitrage / En attente",
-    dot: "bg-[var(--ubma-gold)]",
-    border: "border border-dashed border-[var(--ubma-gold)]",
+    dot: "border border-dashed border-[var(--ubma-gold)] bg-[var(--ubma-gold-soft)]",
   },
   {
     key: "evenement",
     label: "Événement",
-    dot: "bg-indigo-400",
-    border: "border-s-4 border-s-indigo-400",
+    dot: "bg-[var(--text-primary)]",
   },
   {
     key: "reunion",
     label: "Réunion",
-    dot: "bg-cyan-400",
-    border: "border-s-4 border-s-cyan-400",
+    dot: "bg-[var(--text-muted)]",
   },
   {
     key: "usage_libre",
     label: "Usage libre",
     dot: "bg-[var(--ubma-emerald)]",
-    border: "border-s-4 border-s-[var(--ubma-emerald)]",
   },
   {
     key: "maintenance",
     label: "Maintenance",
     dot: "bg-[var(--ubma-crimson)]",
-    border: "border-s-4 border-s-[var(--ubma-crimson)]",
   },
 ];
 
@@ -107,15 +101,15 @@ function eventAccentClass(ev: CalendarEventOut): string {
     case "usage_libre":
       return "border-s-4 border-s-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)]";
     case "evenement":
-      return "border-s-4 border-s-indigo-400 bg-indigo-500/15";
+      return "border-s-4 border-s-[var(--text-primary)] bg-[var(--glass-chip-fill)]";
     default:
-      return "border-s-4 border-s-cyan-400 bg-cyan-500/15";
+      return "border-s-4 border-s-[var(--text-muted)] bg-[var(--glass-chip-fill)]";
   }
 }
 
 export default function CalendarPage() {
   const { accessToken } = useAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { cachedRooms, bookingVersion } = useWorkspace();
 
   const [viewMode, setViewMode] = useState<CalendarViewMode>("week");
@@ -392,9 +386,9 @@ export default function CalendarPage() {
                     <p className="mt-1 truncate text-xs font-medium text-[var(--text-primary)]">
                       {ev.motif}
                     </p>
-                    <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
-                      <span>{ev.usage_type}</span>
-                      <span>{ev.status}</span>
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span>{formatUsageType(ev.usage_type, locale)}</span>
+                      <span className="font-mono">{formatReservationStatus(ev.status, locale)}</span>
                     </div>
                   </article>
                 ))}

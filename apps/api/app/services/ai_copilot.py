@@ -285,7 +285,10 @@ async def run_copilot_query(
             building_id=r.building_id,
             space_type=r.space_type,
             max_capacity=r.max_capacity,
-            equipment=r.equipment,
+            equipment={
+                key: bool((r.equipment or {}).get(key, False))
+                for key in ("vp", "tbi", "clim", "pmr", "reseau")
+            },
             status=r.status,
         )
         for r in rows

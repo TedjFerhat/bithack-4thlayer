@@ -38,7 +38,7 @@ async def test_concurrent_overlapping_confirmee_reservations_allow_only_one() ->
             id=user_id,
             email=f"conc-{suffix}@univ-annaba.dz",
             password_hash="hashed-secret",
-            full_name="Concurrency Tester",
+            full_name="A2",
             role=UserRole.A2,
         )
         room = Room(
