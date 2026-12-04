@@ -107,7 +107,7 @@ export function TurnstileWidget({
   }, [theme, reactId]);
 
   return (
-    <div className="flex min-h-[68px] items-center justify-center rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--glass-chip-fill)] px-3 py-2">
+    <div className="flex min-h-0 items-center justify-center py-1">
       <div ref={containerRef} />
     </div>
   );

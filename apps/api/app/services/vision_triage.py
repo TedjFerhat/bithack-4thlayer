@@ -1,11 +1,9 @@
-import base64
-import json
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Literal, Optional
-import httpx
 from pydantic import BaseModel
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +14,7 @@ from app.models import (
     ReservationUsageType,
     Room,
 )
+from app.services.ubma_llm import call_ubma_deepseek_json
 
 FAULT_COST_ESTIMATES_DZD: dict[str, Decimal] = {
     "mobilier": Decimal("18000.00"),
@@ -60,12 +59,12 @@ def _classify_deterministic(
     MaintenanceUrgency,
 ]:
     text = (note or "").lower()
-    if any(k in text for k in ("clim", "climatisation", "chaud", "froid", "ac", "fuite")):
+    if any(k in text for k in ("clim", "climatisation", "climatiseur", "chaud", "froid", "ac", "fuite")):
         category: Literal[
             "clim", "vp", "tbi", "reseau", "electricite", "mobilier"
         ] = "clim"
         urgency = MaintenanceUrgency.HAUTE
-    elif any(k in text for k in ("vp", "projecteur", "vidéo", "video", "lampe", "hdmi")):
+    elif any(k in text for k in ("vp", "projecteur", "vidéo", "video", "data show", "lampe", "hdmi")):
         category = "vp"
         urgency = MaintenanceUrgency.HAUTE
     elif any(k in text for k in ("tbi", "tableau", "tactile", "stylet")):
@@ -89,68 +88,82 @@ def _classify_deterministic(
 
 async def _try_llm_vision_triage(
     *,
+    room: Room,
     note: str | None,
     photo_bytes: bytes | None,
     photo_mime: str | None,
+    upcoming_session_type: ReservationUsageType | None,
+    upcoming_hhmm: str | None,
 ) -> tuple[
     Literal["clim", "vp", "tbi", "reseau", "electricite", "mobilier"],
     str,
     MaintenanceUrgency,
+    Decimal | None,
 ] | None:
-    api_key = os.getenv("AI_API_KEY", "").strip()
-    if not api_key:
-        return None
-    base_url = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("AI_VISION_MODEL", "gpt-4o-mini")
+    task_instruction = (
+        "Tu effectues le triage technique d'un incident de maintenance UBMAsys.\n"
+        "Retourne un JSON strict avec exactement ces clés :\n"
+        "- category (clim|vp|tbi|reseau|electricite|mobilier)\n"
+        "- technical_description (description technique formelle en français, 1 à 2 phrases)\n"
+        "- urgency (basse|moyenne|haute|critique)\n"
+        "- r7_estimated_cost (nombre positif en DZD estimant le coût de réparation)"
+    )
+    image_meta = (
+        f"Image jointe ({photo_mime}, {len(photo_bytes)} octets)"
+        if photo_bytes is not None and photo_mime is not None
+        else "Aucune photo jointe"
+    )
+    proximity_meta = (
+        f"Session imminente (<4h) : {upcoming_session_type.value} à {upcoming_hhmm}"
+        if upcoming_session_type is not None
+        else "Aucun examen ou cours dans les 4 prochaines heures"
+    )
+    user_payload = (
+        f"Salle: {room.code} — {room.name} ({room.space_type.value}, capacité {room.max_capacity})\n"
+        f"Note signalée: {note or 'N/A'}\n"
+        f"Pièce jointe: {image_meta}\n"
+        f"Contexte planning: {proximity_meta}"
+    )
 
-    user_content: list[dict] = [
-        {
-            "type": "text",
-            "text": (
-                "Analyze this campus room maintenance report and return strict JSON with keys: "
-                "fault_category (clim|vp|tbi|reseau|electricite|mobilier), "
-                "description_fr (concise French technical summary), "
-                "urgency (basse|moyenne|haute). "
-                f"User note: {note or 'N/A'}"
-            ),
-        }
-    ]
-    if photo_bytes is not None and photo_mime is not None:
-        b64 = base64.b64encode(photo_bytes).decode("ascii")
-        user_content.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:{photo_mime};base64,{b64}"},
-            }
-        )
-
-    try:
-        async with httpx.AsyncClient(timeout=4.0) as client:
-            res = await client.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": user_content}],
-                },
-            )
-        if res.status_code != 200:
-            return None
-        data = json.loads(res.json()["choices"][0]["message"]["content"])
-        cat = data.get("fault_category")
-        if cat not in FAULT_COST_ESTIMATES_DZD:
-            return None
-        urg_raw = str(data.get("urgency", "moyenne")).lower()
-        urg = (
-            MaintenanceUrgency(urg_raw)
-            if urg_raw in {"basse", "moyenne", "haute", "critique"}
-            else MaintenanceUrgency.MOYENNE
-        )
-        desc = str(data.get("description_fr") or FAULT_FRENCH_DESCRIPTIONS[cat])
-        return cat, desc, urg
-    except Exception:
+    inline_images = (
+        [(photo_mime, photo_bytes)]
+        if photo_bytes is not None and photo_mime is not None
+        else None
+    )
+    data = await call_ubma_deepseek_json(
+        task_instruction=task_instruction,
+        user_payload=user_payload,
+        temperature=0.1,
+        inline_images=inline_images,
+    )
+    if data is None:
         return None
+    cat = data.get("category") or data.get("fault_category")
+    if cat not in FAULT_COST_ESTIMATES_DZD:
+        return None
+    urg_raw = str(data.get("urgency", "moyenne")).lower()
+    urg = (
+        MaintenanceUrgency(urg_raw)
+        if urg_raw in {"basse", "moyenne", "haute", "critique"}
+        else MaintenanceUrgency.MOYENNE
+    )
+    desc = str(
+        data.get("technical_description")
+        or data.get("description_fr")
+        or FAULT_FRENCH_DESCRIPTIONS[cat]
+    ).strip()
+    est_cost: Decimal | None = None
+    raw_cost = data.get("r7_estimated_cost")
+    if raw_cost is not None:
+        try:
+            numeric_str = re.sub(r"[^0-9.]", "", str(raw_cost))
+            if numeric_str:
+                parsed_cost = Decimal(numeric_str)
+                if parsed_cost > 0:
+                    est_cost = parsed_cost.quantize(Decimal("0.01"))
+        except (InvalidOperation, ValueError):
+            est_cost = None
+    return cat, desc, urg, est_cost
 
 
 async def run_vision_triage(
@@ -162,16 +175,6 @@ async def run_vision_triage(
     photo_bytes: bytes | None = None,
     photo_mime: str | None = None,
 ) -> VisionTriageResponse:
-    llm_result = await _try_llm_vision_triage(
-        note=note, photo_bytes=photo_bytes, photo_mime=photo_mime
-    )
-    provider: Literal["llm", "deterministic_fallback"] = (
-        "llm" if llm_result is not None else "deterministic_fallback"
-    )
-    category, description_fr, urgency = (
-        llm_result if llm_result is not None else _classify_deterministic(note)
-    )
-
     now = datetime.now(timezone.utc)
     horizon = now + timedelta(hours=4)
     upcoming_session = (
@@ -196,22 +199,45 @@ async def run_vision_triage(
         )
     ).scalar_one_or_none()
 
-    exam_escalation_flag = False
-    upcoming_type: ReservationUsageType | None = None
-    if upcoming_session is not None:
-        exam_escalation_flag = True
-        upcoming_type = upcoming_session.usage_type
-        urgency = MaintenanceUrgency.CRITIQUE
-        session_hhmm = upcoming_session.start_time.astimezone(
+    upcoming_type: ReservationUsageType | None = (
+        upcoming_session.usage_type if upcoming_session is not None else None
+    )
+    session_hhmm: str | None = (
+        upcoming_session.start_time.astimezone(
             timezone(timedelta(hours=1))
         ).strftime("%H:%M")
+        if upcoming_session is not None
+        else None
+    )
+
+    llm_result = await _try_llm_vision_triage(
+        room=room,
+        note=note,
+        photo_bytes=photo_bytes,
+        photo_mime=photo_mime,
+        upcoming_session_type=upcoming_type,
+        upcoming_hhmm=session_hhmm,
+    )
+    provider: Literal["llm", "deterministic_fallback"] = (
+        "llm" if llm_result is not None else "deterministic_fallback"
+    )
+    if llm_result is not None:
+        category, description_fr, urgency, llm_cost = llm_result
+    else:
+        category, description_fr, urgency = _classify_deterministic(note)
+        llm_cost = None
+
+    exam_escalation_flag = False
+    if upcoming_session is not None and upcoming_type is not None:
+        exam_escalation_flag = True
+        urgency = MaintenanceUrgency.CRITIQUE
         description_fr = (
             f"{description_fr} [ALERTE CRITIQUE : {upcoming_type.value} programmé "
             f"dans moins de 4h ({session_hhmm}) — intervention immédiate requise.]"
         )
 
     limit_dzd = Decimal(os.getenv("R7_AUTO_APPROVE_LIMIT_DZD", "500000"))
-    estimated_cost = FAULT_COST_ESTIMATES_DZD[category]
+    estimated_cost = llm_cost if llm_cost is not None else FAULT_COST_ESTIMATES_DZD[category]
     if note and any(
         k in note.lower() for k in ("remplacement complet", "centrale", "transformateur")
     ):

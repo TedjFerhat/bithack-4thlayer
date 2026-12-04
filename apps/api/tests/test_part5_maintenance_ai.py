@@ -8,6 +8,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import delete, select, update
+from app.core.config import get_google_ai_settings
 from app.core.redis_client import get_redis_client
 from app.db import async_session_factory, engine
 from app.main import app
@@ -89,7 +90,9 @@ def _make_test_png_bytes() -> bytes:
 
 
 @pytest.mark.asyncio
-async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
+async def test_part5_maintenance_ai_domino_passport_and_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     created_room_ids: list[uuid.UUID] = []
     created_ticket_ids: list[uuid.UUID] = []
     created_reservation_ids: list[uuid.UUID] = []
@@ -166,6 +169,9 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
             await setup_redis.incr("rooms:cache_version")
             await setup_redis.aclose()
 
+            monkeypatch.setenv("GOOGLE_API_KEY", "")
+            monkeypatch.setenv("AI_API_KEY", "")
+            get_google_ai_settings.cache_clear()
             t0 = time.perf_counter()
             copilot_res = await client.post(
                 "/api/v1/ai/copilot",
@@ -626,3 +632,4 @@ async def test_part5_maintenance_ai_domino_passport_and_reports() -> None:
         await redis_client.incr("rooms:cache_version")
         await redis_client.aclose()
         await engine.dispose()
+        get_google_ai_settings.cache_clear()

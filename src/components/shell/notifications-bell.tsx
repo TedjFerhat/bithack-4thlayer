@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Bell, CheckCheck } from "lucide-react";
 import {
   getNotificationsApi,
+  markAllNotificationsReadApi,
   markNotificationReadApi,
   type NotificationOut,
 } from "@/lib/api";
@@ -16,6 +17,7 @@ export function NotificationsBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationOut[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [markingAll, setMarkingAll] = useState(false);
 
   const loadNotifications = useCallback(async () => {
     if (!accessToken) return;
@@ -50,6 +52,20 @@ export function NotificationsBell() {
     }
   }
 
+  async function handleMarkAllRead() {
+    if (unreadCount === 0 || markingAll) return;
+    setMarkingAll(true);
+    try {
+      await markAllNotificationsReadApi();
+      setItems((prev) => prev.map((item) => ({ ...item, is_read: true })));
+      setUnreadCount(0);
+    } catch {
+      return;
+    } finally {
+      setMarkingAll(false);
+    }
+  }
+
   return (
     <div className="relative">
       <button
@@ -57,7 +73,7 @@ export function NotificationsBell() {
         onClick={() => {
           const next = !open;
           setOpen(next);
-          if (next) loadNotifications();
+          if (next) void loadNotifications();
         }}
         aria-label={t("notificationsTitle")}
         className="lg-chip relative flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
@@ -76,13 +92,26 @@ export function NotificationsBell() {
           role="region"
           aria-label={t("notificationsTitle")}
         >
-          <div className="flex items-center justify-between border-b border-[var(--glass-border-subtle)] px-2 pb-2">
-            <span className="text-xs font-semibold text-[var(--text-primary)]">
-              {t("notificationsTitle")}
-            </span>
-            <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
-              {unreadCount}
-            </span>
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--glass-border-subtle)] px-2 pb-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                {t("notificationsTitle")}
+              </span>
+              <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+                {unreadCount}
+              </span>
+            </div>
+            {unreadCount > 0 ? (
+              <button
+                type="button"
+                disabled={markingAll}
+                onClick={() => void handleMarkAllRead()}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[var(--ubma-emerald)] transition hover:bg-[var(--ubma-emerald-soft)] disabled:opacity-50"
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                <span>{t("markAllAsRead")}</span>
+              </button>
+            ) : null}
           </div>
 
           <div className="mt-2 max-h-72 space-y-1.5 overflow-y-auto">

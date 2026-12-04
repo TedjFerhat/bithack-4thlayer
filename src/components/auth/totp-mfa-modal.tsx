@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Copy, ShieldCheck, X } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Check, Copy, RefreshCw, ShieldCheck, X } from "lucide-react";
+import QRCode from "qrcode";
 import {
   ApiError,
   mfaSetupApi,
@@ -26,40 +27,47 @@ export function TotpMfaModal({
 }: TotpMfaModalProps) {
   const { t } = useI18n();
   const [setupData, setSetupData] = useState<MfaSetupResponse | null>(null);
+  const [fallbackQrUrl, setFallbackQrUrl] = useState<string>("");
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadingSetup, setLoadingSetup] = useState(mfaSetupRequired);
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const setupRequestedForTokenRef = useRef<string | null>(null);
-  const mountedRef = useRef(false);
+  const [setupAttempt, setSetupAttempt] = useState(0);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!mfaSetupRequired) return;
-    if (setupRequestedForTokenRef.current === mfaToken) return;
-    setupRequestedForTokenRef.current = mfaToken;
+    if (!mfaSetupRequired) {
+      setLoadingSetup(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingSetup(true);
+    setErrorMsg(null);
     mfaSetupApi(mfaToken)
-      .then((res) => {
-        if (mountedRef.current) setSetupData(res);
+      .then(async (res) => {
+        if (cancelled) return;
+        setSetupData(res);
+        if (!res.qr_png_base64 && res.otpauth_uri) {
+          const generated = await QRCode.toDataURL(res.otpauth_uri, {
+            width: 220,
+            margin: 1,
+          });
+          if (!cancelled) setFallbackQrUrl(generated);
+        }
       })
       .catch((err) => {
-        if (!mountedRef.current) return;
+        if (cancelled) return;
         setErrorMsg(
           err instanceof ApiError ? err.message : "Impossible d'initialiser TOTP.",
         );
       })
       .finally(() => {
-        if (mountedRef.current) setLoadingSetup(false);
+        if (!cancelled) setLoadingSetup(false);
       });
-  }, [mfaToken, mfaSetupRequired]);
+    return () => {
+      cancelled = true;
+    };
+  }, [mfaToken, mfaSetupRequired, setupAttempt]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -86,6 +94,10 @@ export function TotpMfaModal({
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   }
+
+  const qrSrc = setupData?.qr_png_base64
+    ? `data:image/png;base64,${setupData.qr_png_base64}`
+    : fallbackQrUrl;
 
   return (
     <div
@@ -124,17 +136,19 @@ export function TotpMfaModal({
 
         {mfaSetupRequired ? (
           <div className="mt-5 space-y-3">
-            {loadingSetup ? (
+            {loadingSetup && !setupData ? (
               <div className="flex h-44 items-center justify-center rounded-xl border border-[var(--glass-border-subtle)] text-xs text-[var(--text-muted)]">
                 …
               </div>
             ) : setupData ? (
               <div className="flex flex-col items-center gap-3 rounded-xl border border-[var(--glass-border-subtle)] p-4">
-                <img
-                  src={`data:image/png;base64,${setupData.qr_png_base64}`}
-                  alt="QR Google Authenticator UBMA-R13-Patrimo"
-                  className="h-40 w-40 rounded-lg bg-white p-1.5"
-                />
+                {qrSrc ? (
+                  <img
+                    src={qrSrc}
+                    alt="QR Google Authenticator UBMA-R13-Patrimo"
+                    className="h-40 w-40 rounded-lg bg-white p-1.5"
+                  />
+                ) : null}
                 <div className="w-full space-y-1">
                   <span className="text-[11px] font-medium text-[var(--text-muted)]">
                     {t("mfaSecretLabel")}
@@ -157,7 +171,18 @@ export function TotpMfaModal({
                   </div>
                 </div>
               </div>
-            ) : null}
+            ) : (
+              <div className="flex flex-col items-center gap-2 rounded-xl border border-[var(--glass-border-subtle)] p-4 text-xs text-[var(--text-muted)]">
+                <button
+                  type="button"
+                  onClick={() => setSetupAttempt((c) => c + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--glass-border-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Réessayer</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : null}
 

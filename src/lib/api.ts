@@ -685,6 +685,14 @@ export async function markNotificationReadApi(notificationId: string) {
   return res.data;
 }
 
+export async function markAllNotificationsReadApi() {
+  const res = await apiRequest<{ updated: number }>(
+    "/notifications/read-all",
+    { method: "PATCH" },
+  );
+  return res.data;
+}
+
 export async function copilotSearchApi(
   query: string,
   locale: "fr" | "ar" | "en",

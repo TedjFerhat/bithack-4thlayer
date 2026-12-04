@@ -1,21 +1,64 @@
 import asyncio
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.redis_client import get_redis_client
 from app.core.security import hash_password
 from app.db import async_session_factory, engine
 from app.models import (
+    ArbitrageProposal,
+    AuditLog,
+    MaintenanceProviderType,
+    MaintenanceStatus,
     MaintenanceTicket,
+    MaintenanceUrgency,
+    Notification,
+    PreventiveContract,
     PriorityRule,
     PropertyUnit,
     PropertyUnitType,
     Reservation,
+    ReservationSource,
+    ReservationStatus,
     ReservationUsageType,
     Room,
+    RoomSpaceType,
+    RoomStatus,
     User,
     UserRole,
+)
+
+ALGIERS_TZ = timezone(timedelta(hours=1))
+
+MIAGE_MODULES: tuple[str, ...] = (
+    "Information systems",
+    "Advanced programming",
+    "Microeconomics",
+    "Financial accounting",
+    "Introduction to management",
+    "Data analysis 1",
+    "English",
+    "Public finance",
+    "Commercial law",
+)
+
+DD2_MODULES: tuple[str, ...] = (
+    "Fichiers et structure de données",
+    "Algorithmique et structure de données 3",
+    "Systèmes d'information",
+    "Théorie des graphes",
+    "Théorie du Signal",
+    "Electricité 1",
+    "Electronique générale 1",
+    "Programmation 3",
+    "TP Electronique générale 1",
+    "Méthodes numérique",
+    "Systèmes Automatisés Industriels",
+    "English for Technical Communication 1",
 )
 
 
@@ -178,7 +221,14 @@ async def _upsert_demo_users(
     return users_by_role
 
 
-async def _cleanup_legacy_units(session: AsyncSession) -> None:
+async def _reset_operational_data(session: AsyncSession) -> None:
+    await session.execute(delete(ArbitrageProposal))
+    await session.execute(delete(Notification))
+    await session.execute(delete(AuditLog))
+    await session.execute(delete(MaintenanceTicket))
+    await session.execute(delete(Reservation))
+    await session.execute(delete(PreventiveContract))
+    await session.execute(delete(Room))
     await session.execute(
         delete(PropertyUnit).where(
             PropertyUnit.code.in_(["BLOC-A", "BLOC-B", "BLOC-C"])
@@ -218,28 +268,489 @@ async def _upsert_priority_rules(
         await session.execute(stmt)
 
 
+def _room_specs() -> list[dict[str, Any]]:
+    specs: list[dict[str, Any]] = [
+        ("BLOC-H", "H-101", "Salle TD H-101", 1, RoomSpaceType.TD, 40, 48, True, False, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-102", "Salle TD H-102", 1, RoomSpaceType.TD, 40, 48, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-103", "Salle TD H-103", 1, RoomSpaceType.TD, 36, 42, True, False, True, True, False, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-104", "Salle TD H-104", 1, RoomSpaceType.TD, 36, 42, True, False, True, False, True, ["MIAGE L2"], RoomStatus.MAINTENANCE),
+        ("BLOC-H", "H-105", "Salle TD H-105", 1, RoomSpaceType.TD, 44, 52, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-106", "Salle TD H-106", 1, RoomSpaceType.TD, 40, 45, True, False, False, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-107", "Salle TP H-107", 1, RoomSpaceType.TP, 28, 32, True, True, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-108", "Salle TP H-108", 1, RoomSpaceType.TP, 28, 32, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-201", "Salle TD H-201", 2, RoomSpaceType.TD, 42, 50, True, False, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-202", "Salle TD H-202", 2, RoomSpaceType.TD, 42, 50, True, True, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-203", "Salle Réunion H-203", 2, RoomSpaceType.REUNION, 24, 30, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "H-204", "Salle Visio H-204", 2, RoomSpaceType.VISIOCONFERENCE, 32, 38, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "AMPHI-H1", "Amphithéâtre H1", 0, RoomSpaceType.AMPHITHEATRE, 180, 210, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-H", "LABO-H1", "Laboratoire Systèmes H1", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-01", "Salle TD J-01", 0, RoomSpaceType.TD, 40, 48, True, False, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-02", "Salle TD J-02", 0, RoomSpaceType.TD, 40, 48, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-03", "Salle TD J-03", 0, RoomSpaceType.TD, 45, 55, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-04", "Salle TP Informatique J-04", 1, RoomSpaceType.TP, 30, 34, True, True, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-05", "Salle TP Informatique J-05", 1, RoomSpaceType.TP, 30, 34, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-06", "Salle TD J-06", 1, RoomSpaceType.TD, 38, 44, True, False, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-07", "Salle TD J-07", 1, RoomSpaceType.TD, 38, 44, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-08", "Salle TD J-08", 2, RoomSpaceType.TD, 44, 52, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-09", "Salle TP Réseaux J-09", 2, RoomSpaceType.TP, 26, 30, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-10", "Salle TP Bases de Données J-10", 2, RoomSpaceType.TP, 26, 30, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "J-11", "Salle Réunion J-11", 2, RoomSpaceType.REUNION, 20, 26, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "AMPHI-J1", "Amphithéâtre J1", 0, RoomSpaceType.AMPHITHEATRE, 220, 250, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-J", "CONF-J1", "Salle de Conférences J1", 0, RoomSpaceType.VISIOCONFERENCE, 90, 110, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-01", "Salle TD K-01", 0, RoomSpaceType.TD, 40, 46, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-02", "Salle TD K-02", 0, RoomSpaceType.TD, 40, 46, True, False, True, True, False, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-03", "Salle TD K-03", 1, RoomSpaceType.TD, 36, 42, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-04", "Salle TP Électronique K-04", 1, RoomSpaceType.TP, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-05", "Salle TP Automatisme K-05", 1, RoomSpaceType.TP, 24, 28, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.MAINTENANCE),
+        ("BLOC-K", "K-06", "Salle TD K-06", 1, RoomSpaceType.TD, 42, 50, True, False, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-07", "Salle TD K-07", 2, RoomSpaceType.TD, 42, 50, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-08", "Salle TP Signal K-08", 2, RoomSpaceType.TP, 26, 30, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-09", "Salle TD K-09", 2, RoomSpaceType.TD, 36, 40, True, False, False, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-10", "Salle TD K-10", 2, RoomSpaceType.TD, 36, 40, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "K-11", "Salle Réunion K-11", 2, RoomSpaceType.REUNION, 22, 28, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "LABO-K1", "Labo Électronique Générale K1", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+        ("BLOC-K", "LABO-K2", "Labo Automates Industriels K2", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE),
+    ]
+    rows: list[dict[str, Any]] = []
+    for (
+        b_code,
+        code,
+        name,
+        floor,
+        space_type,
+        nom_cap,
+        max_cap,
+        vp,
+        tbi,
+        clim,
+        pmr,
+        reseau,
+        diplomas,
+        status_val,
+    ) in specs:
+        rows.append(
+            {
+                "building_code": b_code,
+                "code": code,
+                "name": name,
+                "floor_level": floor,
+                "space_type": space_type,
+                "nominal_capacity": nom_cap,
+                "max_capacity": max_cap,
+                "equipment": {
+                    "vp": vp,
+                    "tbi": tbi,
+                    "clim": clim,
+                    "pmr": pmr,
+                    "reseau": reseau,
+                    "diploma_programs": diplomas,
+                },
+                "status": status_val,
+            }
+        )
+    return rows
+
+
+async def _seed_rooms(
+    session: AsyncSession,
+    units_by_code: dict[str, PropertyUnit],
+    users_by_role: dict[UserRole, User],
+) -> dict[str, Room]:
+    rooms_by_code: dict[str, Room] = {}
+    for spec in _room_specs():
+        building_id = units_by_code[spec["building_code"]].id
+        responsible = (
+            users_by_role[UserRole.N4].id
+            if spec["space_type"] == RoomSpaceType.LABO_PEDAGOGIQUE
+            else users_by_role[UserRole.N1].id
+        )
+        room = Room(
+            code=spec["code"],
+            name=spec["name"],
+            unit_id=building_id,
+            building_id=building_id,
+            floor_level=spec["floor_level"],
+            space_type=spec["space_type"],
+            nominal_capacity=spec["nominal_capacity"],
+            max_capacity=spec["max_capacity"],
+            equipment=spec["equipment"],
+            responsible_user_id=responsible,
+            status=spec["status"],
+            qr_passport_token=uuid.uuid4(),
+        )
+        session.add(room)
+        rooms_by_code[spec["code"]] = room
+    await session.flush()
+    return rooms_by_code
+
+
+async def _seed_reservations(
+    session: AsyncSession,
+    rooms_by_code: dict[str, Room],
+    users_by_role: dict[UserRole, User],
+) -> int:
+    today_local = datetime.now(ALGIERS_TZ).date()
+    start_anchor = today_local - timedelta(days=7)
+    academic_days: list[date] = []
+    cursor = start_anchor
+    while len(academic_days) < 10:
+        if cursor.weekday() in (6, 0, 1, 2, 3):
+            academic_days.append(cursor)
+        cursor += timedelta(days=1)
+
+    slots: list[tuple[time, time]] = [
+        (time(8, 0), time(10, 0)),
+        (time(10, 0), time(12, 0)),
+        (time(13, 0), time(15, 0)),
+        (time(15, 0), time(17, 0)),
+    ]
+
+    available_rooms = [
+        r for r in rooms_by_code.values() if r.status == RoomStatus.DISPONIBLE
+    ]
+
+    all_modules = [
+        ("MIAGE", m) for m in MIAGE_MODULES
+    ] + [
+        ("DD2", m) for m in DD2_MODULES
+    ]
+
+    statuses_cycle: list[ReservationStatus] = [
+        ReservationStatus.CONFIRMEE,
+        ReservationStatus.CONFIRMEE,
+        ReservationStatus.CONFIRMEE,
+        ReservationStatus.CONFIRMEE,
+        ReservationStatus.CONFIRMEE,
+        ReservationStatus.CONFIRMEE,
+        ReservationStatus.CONFIRMEE,
+        ReservationStatus.DEMANDEE,
+        ReservationStatus.DEMANDEE,
+        ReservationStatus.EN_ARBITRAGE,
+        ReservationStatus.ANNULEE,
+        ReservationStatus.REFUSEE,
+    ]
+
+    usage_by_prefix: dict[str, tuple[ReservationUsageType, int]] = {
+        "Cours": (ReservationUsageType.COURS_REGULIER, 1),
+        "TD": (ReservationUsageType.COURS_REGULIER, 1),
+        "TP": (ReservationUsageType.COURS_REGULIER, 1),
+        "Examen": (ReservationUsageType.EXAMEN, 2),
+        "Rattrapage": (ReservationUsageType.EXAMEN, 2),
+    }
+
+    prefixes = ("Cours", "TD", "TP", "Examen", "Rattrapage")
+    requester_roles = (
+        UserRole.A2,
+        UserRole.N1,
+        UserRole.N2,
+        UserRole.A2,
+        UserRole.A1,
+        UserRole.N4,
+    )
+
+    candidate_pairs: list[tuple[Room, date, tuple[time, time]]] = []
+    for day in academic_days:
+        for slot in slots:
+            for room in available_rooms:
+                candidate_pairs.append((room, day, slot))
+
+    created = 0
+    for idx in range(150):
+        room, day, (st, et) = candidate_pairs[idx]
+        start_dt = datetime.combine(day, st, tzinfo=ALGIERS_TZ)
+        end_dt = datetime.combine(day, et, tzinfo=ALGIERS_TZ)
+
+        prog_tag, mod_name = all_modules[idx % len(all_modules)]
+        prefix = prefixes[idx % len(prefixes)]
+        if room.space_type == RoomSpaceType.AMPHITHEATRE:
+            prefix = "Cours" if idx % 3 != 0 else "Examen"
+        elif room.space_type in (RoomSpaceType.TP, RoomSpaceType.LABO_PEDAGOGIQUE):
+            prefix = "TP"
+        elif room.space_type == RoomSpaceType.REUNION:
+            prefix = "TD" if idx % 2 == 0 else "Rattrapage"
+
+        usage_type, rank = usage_by_prefix[prefix]
+        status_val = statuses_cycle[idx % len(statuses_cycle)]
+        req_role = requester_roles[idx % len(requester_roles)]
+        if usage_type == ReservationUsageType.EXAMEN and req_role == UserRole.A1:
+            req_role = UserRole.N1
+
+        requester = users_by_role[req_role]
+        validator = (
+            users_by_role[UserRole.N2].id
+            if status_val in (ReservationStatus.CONFIRMEE, ReservationStatus.REFUSEE)
+            else None
+        )
+        headcount = max(12, min(room.nominal_capacity - 2, room.max_capacity))
+
+        session.add(
+            Reservation(
+                room_id=room.id,
+                requester_id=requester.id,
+                start_time=start_dt,
+                end_time=end_dt,
+                motif=f"{prefix} — {mod_name} ({prog_tag})",
+                usage_type=usage_type,
+                priority_rank=rank,
+                headcount=headcount,
+                required_equipment={"vp": True},
+                status=status_val,
+                rejection_reason=(
+                    "Créneau réservé pour session d'examen prioritaire."
+                    if status_val == ReservationStatus.REFUSEE
+                    else None
+                ),
+                source=ReservationSource.UI,
+                idempotency_key=f"SEED-RES-{idx + 1:03d}",
+                validated_by=validator,
+            )
+        )
+        created += 1
+
+    await session.flush()
+    return created
+
+
+async def _seed_maintenance_tickets(
+    session: AsyncSession,
+    rooms_by_code: dict[str, Room],
+    users_by_role: dict[UserRole, User],
+) -> int:
+    reporter_a2 = users_by_role[UserRole.A2].id
+    reporter_n1 = users_by_role[UserRole.N1].id
+    now_utc = datetime.now(timezone.utc)
+
+    tickets_spec: list[dict[str, Any]] = [
+        {
+            "number": "MT-2026-0001",
+            "room_code": "H-104",
+            "reporter": reporter_n1,
+            "desc": "Climatiseur central en fuite d'eau sur le mur est — mise hors tension requise.",
+            "urgency": MaintenanceUrgency.HAUTE,
+            "status": MaintenanceStatus.EN_COURS,
+            "progress": 60,
+            "provider_type": MaintenanceProviderType.EXTERNE,
+            "provider_name": "SARL Annaba Froid Industriel",
+            "quote": Decimal("120000.00"),
+            "final_cost": None,
+            "r7": "approved",
+            "start": now_utc - timedelta(hours=3),
+            "end": now_utc + timedelta(hours=5),
+        },
+        {
+            "number": "MT-2026-0002",
+            "room_code": "K-05",
+            "reporter": reporter_n1,
+            "desc": "Panne d'alimentation sur deux bancs d'oscilloscopes et disjoncteur TP automatisme.",
+            "urgency": MaintenanceUrgency.CRITIQUE,
+            "status": MaintenanceStatus.PLANIFIE,
+            "progress": 15,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": "Service Électricité Campus Sidi Amar",
+            "quote": Decimal("45000.00"),
+            "final_cost": None,
+            "r7": "approved",
+            "start": now_utc + timedelta(hours=2),
+            "end": now_utc + timedelta(hours=6),
+        },
+        {
+            "number": "MT-2026-0003",
+            "room_code": "H-101",
+            "reporter": reporter_a2,
+            "desc": "Lampe du vidéoprojecteur (data show) grillée — aucune projection possible.",
+            "urgency": MaintenanceUrgency.HAUTE,
+            "status": MaintenanceStatus.DECLARE,
+            "progress": 0,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": None,
+            "quote": None,
+            "final_cost": None,
+            "r7": None,
+            "start": None,
+            "end": None,
+        },
+        {
+            "number": "MT-2026-0004",
+            "room_code": "J-04",
+            "reporter": reporter_a2,
+            "desc": "Prise réseau RJ45 murale rangée B défectueuse (absence de lien Ethernet).",
+            "urgency": MaintenanceUrgency.MOYENNE,
+            "status": MaintenanceStatus.DECLARE,
+            "progress": 0,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": None,
+            "quote": None,
+            "final_cost": None,
+            "r7": None,
+            "start": None,
+            "end": None,
+        },
+        {
+            "number": "MT-2026-0005",
+            "room_code": "AMPHI-H1",
+            "reporter": reporter_n1,
+            "desc": "Déclenchement intempestif du disjoncteur éclairage rangées supérieures.",
+            "urgency": MaintenanceUrgency.HAUTE,
+            "status": MaintenanceStatus.PLANIFIE,
+            "progress": 20,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": "Équipe Maintenance Bâtiment UBMA",
+            "quote": Decimal("32000.00"),
+            "final_cost": None,
+            "r7": "approved",
+            "start": now_utc + timedelta(days=1),
+            "end": now_utc + timedelta(days=1, hours=3),
+        },
+        {
+            "number": "MT-2026-0006",
+            "room_code": "J-02",
+            "reporter": reporter_a2,
+            "desc": "Platine murale HDMI du vidéoprojecteur arrachée — signal vidéo intermittent.",
+            "urgency": MaintenanceUrgency.MOYENNE,
+            "status": MaintenanceStatus.EN_COURS,
+            "progress": 75,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": "Atelier Audiovisuel Faculté",
+            "quote": Decimal("18500.00"),
+            "final_cost": None,
+            "r7": "approved",
+            "start": now_utc - timedelta(hours=2),
+            "end": now_utc + timedelta(hours=2),
+        },
+        {
+            "number": "MT-2026-0007",
+            "room_code": "K-01",
+            "reporter": reporter_n1,
+            "desc": "Serrure de porte d'entrée bloquée — remplacement du cylindre effectué.",
+            "urgency": MaintenanceUrgency.MOYENNE,
+            "status": MaintenanceStatus.RESOLU,
+            "progress": 95,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": "Menuiserie & Serrurerie UBMA",
+            "quote": Decimal("12000.00"),
+            "final_cost": Decimal("11500.00"),
+            "r7": "approved",
+            "start": now_utc - timedelta(days=2),
+            "end": now_utc - timedelta(days=2, hours=-2),
+        },
+        {
+            "number": "MT-2026-0008",
+            "room_code": "H-202",
+            "reporter": reporter_a2,
+            "desc": "Fixation murale du tableau blanc desserrée côté droit — resserrage et chevillage.",
+            "urgency": MaintenanceUrgency.BASSE,
+            "status": MaintenanceStatus.RESOLU,
+            "progress": 90,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": "Atelier Technique Bloc H",
+            "quote": Decimal("9000.00"),
+            "final_cost": Decimal("8500.00"),
+            "r7": "approved",
+            "start": now_utc - timedelta(days=3),
+            "end": now_utc - timedelta(days=3, hours=-2),
+        },
+        {
+            "number": "MT-2026-0009",
+            "room_code": "J-06",
+            "reporter": reporter_a2,
+            "desc": "Ballast de réglette néon hors service sur deux luminaires — remplacé par LED.",
+            "urgency": MaintenanceUrgency.BASSE,
+            "status": MaintenanceStatus.CLOTURE,
+            "progress": 100,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": "Service Électricité Campus Sidi Amar",
+            "quote": Decimal("15000.00"),
+            "final_cost": Decimal("14200.00"),
+            "r7": "approved",
+            "start": now_utc - timedelta(days=5),
+            "end": now_utc - timedelta(days=5, hours=-2),
+        },
+        {
+            "number": "MT-2026-0010",
+            "room_code": "K-03",
+            "reporter": reporter_n1,
+            "desc": "Loquet de fenêtre cassé côté cour — remplacement et étanchéité validés.",
+            "urgency": MaintenanceUrgency.BASSE,
+            "status": MaintenanceStatus.CLOTURE,
+            "progress": 100,
+            "provider_type": MaintenanceProviderType.INTERNE,
+            "provider_name": "Menuiserie & Serrurerie UBMA",
+            "quote": Decimal("7500.00"),
+            "final_cost": Decimal("7500.00"),
+            "r7": "approved",
+            "start": now_utc - timedelta(days=6),
+            "end": now_utc - timedelta(days=6, hours=-1),
+        },
+    ]
+
+    for item in tickets_spec:
+        room = rooms_by_code[item["room_code"]]
+        session.add(
+            MaintenanceTicket(
+                ticket_number=item["number"],
+                room_id=room.id,
+                reporter_id=item["reporter"],
+                description=item["desc"],
+                urgency=item["urgency"],
+                photos=[],
+                ai_triage_result=None,
+                exam_escalation_flag=(item["urgency"] == MaintenanceUrgency.CRITIQUE),
+                status=item["status"],
+                progress_pct=item["progress"],
+                scheduled_start=item["start"],
+                scheduled_end=item["end"],
+                provider_type=item["provider_type"],
+                provider_name=item["provider_name"],
+                quote_amount=item["quote"],
+                final_cost=item["final_cost"],
+                r7_budget_status=item["r7"],
+            )
+        )
+
+    await session.flush()
+    return len(tickets_spec)
+
+
 async def seed_database() -> None:
     async with async_session_factory() as session:
+        await _reset_operational_data(session)
         units_by_code = await _upsert_property_units(session)
         users_by_role = await _upsert_demo_users(session, units_by_code)
-        await _cleanup_legacy_units(session)
         await _upsert_priority_rules(session, users_by_role)
+        rooms_by_code = await _seed_rooms(session, units_by_code, users_by_role)
+        await _seed_reservations(session, rooms_by_code, users_by_role)
+        await _seed_maintenance_tickets(session, rooms_by_code, users_by_role)
         await session.commit()
 
-        user_count = len((await session.execute(select(User))).scalars().all())
-        unit_count = len(
-            (await session.execute(select(PropertyUnit))).scalars().all()
+        faculties_count = await session.scalar(
+            select(func.count(PropertyUnit.id)).where(
+                PropertyUnit.type == PropertyUnitType.FACULTE
+            )
         )
-        room_count = len((await session.execute(select(Room))).scalars().all())
-        res_count = len(
-            (await session.execute(select(Reservation))).scalars().all()
+        rooms_count = await session.scalar(select(func.count(Room.id)))
+        maint_rooms_count = await session.scalar(
+            select(func.count(Room.id)).where(
+                Room.status == RoomStatus.MAINTENANCE
+            )
         )
-        ticket_count = len(
-            (await session.execute(select(MaintenanceTicket))).scalars().all()
+        reservations_count = await session.scalar(
+            select(func.count(Reservation.id))
+        )
+        tickets_count = await session.scalar(
+            select(func.count(MaintenanceTicket.id))
         )
         print(
-            f"Seeded UBMA R13 clean baseline: units={unit_count}, users={user_count}, rooms={room_count}, reservations={res_count}, tickets={ticket_count}"
+            f"faculties={faculties_count}, rooms={rooms_count}, "
+            f"rooms_in_maintenance={maint_rooms_count}, "
+            f"reservations={reservations_count}, maintenance_tickets={tickets_count}"
         )
+
+    try:
+        redis_client = get_redis_client()
+        await redis_client.incr("r13:rooms:cache_version")
+        await redis_client.aclose()
+    except Exception:
+        return
 
 
 async def main() -> None:

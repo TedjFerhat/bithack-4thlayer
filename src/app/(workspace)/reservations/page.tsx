@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CalendarPlus, Check, QrCode, X } from "lucide-react";
+import { CalendarPlus, Check, QrCode, Search, X } from "lucide-react";
 import { QrCodeModal } from "@/components/qr/qr-code-modal";
 import { useWorkspace } from "@/components/shell/workspace-context";
 import {
@@ -11,6 +11,7 @@ import {
   listReservationsApi,
   verifyReservationQrApi,
   type ReservationOut,
+  type ReservationStatus,
 } from "@/lib/api";
 import { isGovernanceRole, useAuth } from "@/lib/auth";
 import { formatReservationStatus, formatUsageType } from "@/lib/formatters";
@@ -22,6 +23,8 @@ export default function ReservationsPage() {
   const { openBookingDrawer, cachedRooms, bookingVersion } = useWorkspace();
 
   const [tab, setTab] = useState<"mine" | "validate">("mine");
+  const [statusFilter, setStatusFilter] = useState<"all" | ReservationStatus>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [allReservations, setAllReservations] = useState<ReservationOut[]>([]);
   const [pendingQueue, setPendingQueue] = useState<ReservationOut[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -58,6 +61,9 @@ export default function ReservationsPage() {
       if (canValidate) {
         const pending = await listReservationsApi("demandee");
         setPendingQueue(pending);
+      } else {
+        setPendingQueue([]);
+        setTab("mine");
       }
     } catch {
       return;
@@ -70,12 +76,65 @@ export default function ReservationsPage() {
     });
   }, [loadData, bookingVersion]);
 
+  const roomMetaById = useMemo(() => {
+    const map = new Map<string, { code: string; name: string; diplomas: string[] }>();
+    for (const r of cachedRooms) {
+      map.set(r.id, {
+        code: r.code,
+        name: r.name,
+        diplomas: r.diploma_programs ?? [],
+      });
+    }
+    return map;
+  }, [cachedRooms]);
+
   const myReservations = useMemo(
     () =>
       allReservations.filter((res) =>
         user ? res.requester_id === user.id : true,
       ),
     [allReservations, user],
+  );
+
+  const searchFilteredMine = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return myReservations;
+    return myReservations.filter((res) => {
+      const rm = roomMetaById.get(res.room_id);
+      const haystack = [
+        res.motif,
+        rm?.code ?? "",
+        rm?.name ?? "",
+        ...(rm?.diplomas ?? []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [myReservations, roomMetaById, searchQuery]);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<"all" | ReservationStatus, number> = {
+      all: searchFilteredMine.length,
+      confirmee: 0,
+      demandee: 0,
+      en_arbitrage: 0,
+      refusee: 0,
+      annulee: 0,
+      terminee: 0,
+    };
+    for (const res of searchFilteredMine) {
+      counts[res.status] = (counts[res.status] ?? 0) + 1;
+    }
+    return counts;
+  }, [searchFilteredMine]);
+
+  const visibleMyReservations = useMemo(
+    () =>
+      statusFilter === "all"
+        ? searchFilteredMine
+        : searchFilteredMine.filter((res) => res.status === statusFilter),
+    [searchFilteredMine, statusFilter],
   );
 
   async function handleDecision(
@@ -170,6 +229,47 @@ export default function ReservationsPage() {
         ) : null}
       </div>
 
+      {tab === "mine" ? (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: "all", label: "Toutes" },
+                { key: "confirmee", label: "Confirmée" },
+                { key: "demandee", label: "En attente" },
+                { key: "en_arbitrage", label: "En arbitrage" },
+                { key: "refusee", label: "Refusée" },
+                { key: "annulee", label: "Annulée" },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => setStatusFilter(pill.key)}
+                className={`lg-chip tabular-nums min-h-[34px] rounded-lg px-3 text-xs font-medium transition ${
+                  statusFilter === pill.key
+                    ? "border-[var(--ubma-blue)] bg-[var(--ubma-blue-soft)] font-semibold text-[var(--ubma-blue)]"
+                    : "text-[var(--text-secondary)]"
+                }`}
+              >
+                {pill.label} ({statusCounts[pill.key]})
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute top-1/2 start-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Module, salle, diplôme…"
+              className="min-h-[38px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] ps-8 pe-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
+            />
+          </div>
+        </div>
+      ) : null}
+
       {errorMsg ? (
         <div
           role="alert"
@@ -180,13 +280,13 @@ export default function ReservationsPage() {
       ) : null}
 
       {tab === "mine" ? (
-        myReservations.length === 0 ? (
+        visibleMyReservations.length === 0 ? (
           <div className="lg-panel rounded-2xl p-10 text-center text-sm text-[var(--text-muted)]">
             {t("calendarNoEvents")}
           </div>
         ) : (
           <div className="lg-panel divide-y divide-[var(--glass-border-subtle)] overflow-hidden rounded-2xl">
-            {myReservations.map((res) => (
+            {visibleMyReservations.map((res) => (
               <article
                 key={res.id}
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"

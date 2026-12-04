@@ -1,15 +1,14 @@
-import json
-import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
-import httpx
 from pydantic import BaseModel
 from sqlalchemy import and_, exists, not_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import (
+    PropertyUnit,
+    PropertyUnitType,
     Reservation,
     ReservationStatus,
     ReservationUsageType,
@@ -19,6 +18,7 @@ from app.models import (
     User,
     UserRole,
 )
+from app.services.ubma_llm import call_ubma_deepseek_json
 
 ALGIERS_TZ = timezone(timedelta(hours=1))
 
@@ -36,6 +36,8 @@ class CopilotParsedFilters(BaseModel):
     min_capacity: Optional[int] = None
     equipment: list[str] = []
     space_type: Optional[RoomSpaceType] = None
+    building_name: Optional[str] = None
+    diploma_program: Optional[str] = None
     available_start: Optional[datetime] = None
     available_end: Optional[datetime] = None
     usage_type: ReservationUsageType = ReservationUsageType.REUNION
@@ -84,11 +86,11 @@ def _parse_deterministic(
             break
 
     equipment: list[str] = []
-    if any(k in lowered for k in ("vp", "vidéoprojecteur", "videoprojecteur", "projector", "عارض", "بروجكتور")):
+    if any(k in lowered for k in ("vp", "vidéoprojecteur", "videoprojecteur", "data show", "datashow", "projector", "عارض", "بروجكتور")):
         equipment.append("vp")
     if any(k in lowered for k in ("tbi", "interactif", "smartboard", "سبورة تفاعلية")):
         equipment.append("tbi")
-    if any(k in lowered for k in ("clim", "climatisation", "air cond", "ac ", "مكيف", "تكييف")):
+    if any(k in lowered for k in ("clim", "climatisation", "climatiseur", "air cond", "ac ", "مكيف", "تكييف")):
         equipment.append("clim")
     if any(k in lowered for k in ("pmr", "handicap", "wheelchair", "accessible", "ذوي الاحتياجات", "إعاقة")):
         equipment.append("pmr")
@@ -98,45 +100,54 @@ def _parse_deterministic(
     space_type: RoomSpaceType | None = None
     if user_role == UserRole.N4:
         space_type = RoomSpaceType.LABO_PEDAGOGIQUE
-    elif any(k in lowered for k in ("amphi", "amphithéâtre", "amphitheatre", "مدرج")):
+    elif any(k in lowered for k in ("amphi", "amphithéâtre", "amphitheatre", "kbira", "مدرج")):
         space_type = RoomSpaceType.AMPHITHEATRE
-    elif any(k in lowered for k in ("labo", "laboratoire", "lab", "مخبر")):
+    elif any(k in lowered for k in ("labo", "laboratoire", "مخبر")):
         space_type = RoomSpaceType.LABO_PEDAGOGIQUE
-    elif any(k in lowered for k in ("visio", "visioconférence", "visioconference", "تحاضر")):
-        space_type = RoomSpaceType.VISIOCONFERENCE
-    elif any(k in lowered for k in ("sport", "sportif", "رياض")):
-        space_type = RoomSpaceType.ESPACE_SPORTIF
-    elif re.search(r"\btp\b|تطبيقية", lowered):
+    elif any(k in lowered for k in ("tp", "informatique", "travaux pratiques")):
         space_type = RoomSpaceType.TP
-    elif re.search(r"\btd\b|موجهة", lowered):
+    elif any(k in lowered for k in ("visio", "visioconférence", "visioconference")):
+        space_type = RoomSpaceType.VISIOCONFERENCE
+    elif any(k in lowered for k in ("td", "travaux dirigés")):
         space_type = RoomSpaceType.TD
-    elif any(k in lowered for k in ("réunion", "reunion", "meeting", "اجتماع")):
-        space_type = RoomSpaceType.REUNION
 
-    now_local = datetime.now(ALGIERS_TZ)
-    day_delta = 0
-    if any(k in lowered for k in ("après-demain", "apres-demain", "day after tomorrow", "بعد غد")):
-        day_delta = 2
-    elif any(k in lowered for k in ("demain", "tomorrow", "غدا", "غداً")):
-        day_delta = 1
-    elif any(k in lowered for k in ("aujourd'hui", "aujourdhui", "today", "اليوم")):
-        day_delta = 0
+    building_name: str | None = None
+    if "bloc h" in lowered:
+        building_name = "Bloc H"
+    elif "bloc j" in lowered:
+        building_name = "Bloc J"
+    elif "bloc k" in lowered:
+        building_name = "Bloc K"
+    elif "informatique" in lowered:
+        building_name = "Département Informatique"
+    elif "électronique" in lowered or "electronique" in lowered:
+        building_name = "Département Électronique"
+
+    diploma_program: str | None = None
+    if "miage" in lowered:
+        diploma_program = "MIAGE L2"
+    elif "double diplomation" in lowered:
+        diploma_program = "Double Diplomation L2"
+
+    now_local = datetime.now(ALGIERS_TZ).replace(second=0, microsecond=0)
+    if any(k in lowered for k in ("demain", "ghodwa", "tomorrow", "غدا", "غدًا")):
+        target_date = (now_local + timedelta(days=1)).replace(hour=0, minute=0)
     else:
-        day_delta = 1
+        target_date = now_local.replace(hour=0, minute=0)
 
-    target_date = (now_local + timedelta(days=day_delta)).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-
-    hour_match = HOUR_RANGE_PATTERN.search(lowered)
+    hour_match = HOUR_RANGE_PATTERN.search(query)
     if hour_match:
-        h1 = max(0, min(23, int(hour_match.group(1))))
-        m1 = int(hour_match.group(2) or "0")
-        h2 = max(0, min(23, int(hour_match.group(3))))
-        m2 = int(hour_match.group(4) or "0")
+        h1 = max(8, min(19, int(hour_match.group(1))))
+        m1 = int(hour_match.group(2) or 0)
+        h2 = max(h1 + 1, min(20, int(hour_match.group(3))))
+        m2 = int(hour_match.group(4) or 0)
         available_start = target_date.replace(hour=h1, minute=m1)
         available_end = target_date.replace(hour=h2, minute=m2)
-        if available_end <= available_start:
+    elif any(k in lowered for k in ("matin", "sbah", "morning", "صباح")):
+        available_start = target_date.replace(hour=8, minute=0)
+        available_end = target_date.replace(hour=10, minute=0)
+        if available_start <= now_local:
+            available_start = target_date.replace(hour=10, minute=0)
             available_end = available_start + timedelta(hours=2)
     elif any(k in lowered for k in ("après-midi", "apres-midi", "afternoon", "مساء")):
         available_start = target_date.replace(hour=14, minute=0)
@@ -162,6 +173,8 @@ def _parse_deterministic(
         min_capacity=min_capacity,
         equipment=equipment,
         space_type=space_type,
+        building_name=building_name,
+        diploma_program=diploma_program,
         available_start=available_start,
         available_end=available_end,
         usage_type=usage_type,
@@ -169,45 +182,50 @@ def _parse_deterministic(
 
 
 async def _try_llm_parse(
-    query: str, locale: str, user_role: UserRole
-) -> CopilotParsedFilters | None:
-    api_key = os.getenv("AI_API_KEY", "").strip()
-    if not api_key:
-        return None
-    base_url = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("AI_TEXT_MODEL", "gpt-4o-mini")
+    *,
+    query: str,
+    locale: str,
+    user_role: UserRole,
+    live_context: dict[str, Any],
+) -> tuple[CopilotParsedFilters, str | None] | None:
     now_iso = datetime.now(ALGIERS_TZ).isoformat()
-    system_prompt = (
-        "Extract campus room search filters as strict JSON with keys: "
-        "min_capacity (int|null), equipment (array of vp,tbi,clim,pmr,reseau), "
-        "space_type (amphitheatre|td|tp|labo_pedagogique|reunion|visioconference|espace_sportif|null), "
-        "available_start (ISO8601|null), available_end (ISO8601|null), "
-        "usage_type (cours_regulier|examen|evenement|reunion|usage_libre). "
-        f"Reference time (UTC+01:00): {now_iso}."
+    task_instruction = (
+        "Extrais les filtres de recherche de salle UBMA en JSON strict avec exactement ces clés :\n"
+        "- min_capacity (int|null)\n"
+        "- equipment (tableau parmi: vp, tbi, clim, pmr, reseau)\n"
+        "- space_type (amphitheatre|td|tp|labo_pedagogique|reunion|visioconference|espace_sportif|null)\n"
+        "- building_name (Bloc H|Bloc J|Bloc K|Département Informatique|Département Électronique|null)\n"
+        "- diploma_program (MIAGE L2|Double Diplomation L2|null)\n"
+        "- available_start (ISO8601 avec +01:00|null)\n"
+        "- available_end (ISO8601 avec +01:00|null)\n"
+        "- usage_type (cours_regulier|examen|evenement|reunion|usage_libre)\n"
+        "- assistant_message (réponse brève et utile dans la langue demandée, sans inventer de code salle)\n"
+        f"Heure actuelle (UTC+01:00): {now_iso}."
     )
+    user_payload = (
+        f"Locale: {locale}\n"
+        f"Rôle utilisateur: {user_role.value}\n"
+        f"Requête: {query}\n"
+        f"Contexte campus DB en direct: {live_context}"
+    )
+    raw = await call_ubma_deepseek_json(
+        task_instruction=task_instruction,
+        user_payload=user_payload,
+        temperature=0.1,
+    )
+    if raw is None:
+        return None
     try:
-        async with httpx.AsyncClient(timeout=3.5) as client:
-            res = await client.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": f"[{locale}] {query}"},
-                    ],
-                },
-            )
-        if res.status_code != 200:
-            return None
-        content = res.json()["choices"][0]["message"]["content"]
-        parsed = CopilotParsedFilters.model_validate(json.loads(content))
+        assistant_msg = raw.pop("assistant_message", None)
+        parsed = CopilotParsedFilters.model_validate(raw)
+        allowed_eq = {"vp", "tbi", "clim", "pmr", "reseau"}
+        parsed.equipment = [eq for eq in parsed.equipment if eq in allowed_eq]
         if user_role == UserRole.A1:
             parsed.usage_type = ReservationUsageType.USAGE_LIBRE
         if user_role == UserRole.N4:
             parsed.space_type = RoomSpaceType.LABO_PEDAGOGIQUE
-        return parsed
+        msg_str = str(assistant_msg).strip() if assistant_msg else None
+        return parsed, msg_str
     except Exception:
         return None
 
@@ -239,17 +257,76 @@ async def run_copilot_query(
     query: str,
     locale: str,
 ) -> CopilotResponse:
-    llm_filters = await _try_llm_parse(query, locale, user.role)
-    provider: Literal["llm", "deterministic_fallback"] = (
-        "llm" if llm_filters is not None else "deterministic_fallback"
+    buildings = (
+        (
+            await db.execute(
+                select(PropertyUnit).where(
+                    PropertyUnit.type == PropertyUnitType.BATIMENT
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
-    filters = llm_filters or _parse_deterministic(query, user.role)
+    building_name_by_id = {b.id: b.name for b in buildings}
+    sample_rooms = (
+        (
+            await db.execute(
+                select(Room).order_by(Room.code.asc()).limit(40)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    live_context = {
+        "buildings": [
+            {"code": b.code, "name": b.name} for b in buildings
+        ],
+        "rooms": [
+            {
+                "code": r.code,
+                "name": r.name,
+                "building": building_name_by_id.get(r.building_id, ""),
+                "space_type": r.space_type.value,
+                "max_capacity": r.max_capacity,
+                "diploma_programs": (r.equipment or {}).get(
+                    "diploma_programs", []
+                ),
+                "status": r.status.value,
+            }
+            for r in sample_rooms
+        ],
+    }
+
+    llm_outcome = await _try_llm_parse(
+        query=query,
+        locale=locale,
+        user_role=user.role,
+        live_context=live_context,
+    )
+    provider: Literal["llm", "deterministic_fallback"] = (
+        "llm" if llm_outcome is not None else "deterministic_fallback"
+    )
+    if llm_outcome is not None:
+        filters, llm_message = llm_outcome
+    else:
+        filters = _parse_deterministic(query, user.role)
+        llm_message = None
 
     conditions: list[Any] = [Room.status == RoomStatus.DISPONIBLE]
     if filters.space_type is not None:
         conditions.append(Room.space_type == filters.space_type)
     if filters.min_capacity is not None:
         conditions.append(Room.max_capacity >= filters.min_capacity)
+    if filters.building_name:
+        needle = filters.building_name.strip().lower()
+        matched_building_ids = [
+            b.id
+            for b in buildings
+            if needle in b.name.lower() or needle in b.code.lower()
+        ]
+        if matched_building_ids:
+            conditions.append(Room.building_id.in_(matched_building_ids))
     if filters.equipment:
         eq_dict = {flag: True for flag in filters.equipment}
         conditions.append(Room.equipment.cast(JSONB).contains(eq_dict))
@@ -270,12 +347,27 @@ async def run_copilot_query(
                 select(Room)
                 .where(and_(*conditions))
                 .order_by(Room.max_capacity.asc(), Room.code.asc())
-                .limit(5)
+                .limit(20)
             )
         )
         .scalars()
         .all()
     )
+
+    if filters.diploma_program:
+        dip_needle = filters.diploma_program.strip().lower()
+        diploma_matched = [
+            r
+            for r in rows
+            if any(
+                dip_needle in str(d).lower()
+                for d in ((r.equipment or {}).get("diploma_programs") or [])
+            )
+        ]
+        if diploma_matched:
+            rows = diploma_matched
+
+    rows = rows[:5]
 
     rooms_out = [
         CopilotRoomOut(
@@ -314,11 +406,16 @@ async def run_copilot_query(
             required_equipment={flag: True for flag in filters.equipment},
         )
 
+    fallback_message = _build_assistant_message(locale, filters, rooms_out)
+    final_message = (
+        llm_message if (llm_message and rooms_out) else fallback_message
+    )
+
     return CopilotResponse(
         intent="room_search_and_prefill",
         provider=provider,
         parsed_filters=filters,
         rooms=rooms_out,
         suggested_booking=suggested,
-        assistant_message=_build_assistant_message(locale, filters, rooms_out),
+        assistant_message=final_message,
     )

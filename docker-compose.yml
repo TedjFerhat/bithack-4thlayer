@@ -45,6 +45,24 @@ services:
       timeout: 5s
       retries: 5
 
+  api:
+    build:
+      context: ./apps/api
+    container_name: r13_api
+    profiles: ["api"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pui_ubma:pui_ubma_secret@postgres:5432/r13_patrimoine
+      REDIS_URL: redis://redis:6379
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GOOGLE_MODEL: ${GOOGLE_MODEL:-gemini-3.5-flash-lite}
+    ports:
+      - "127.0.0.1:8000:8000"
+
 volumes:
   r13_pg_data:
   r13_redis_data:

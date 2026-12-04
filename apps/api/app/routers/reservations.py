@@ -30,6 +30,10 @@ from app.services.booking_core import (
 
 router = APIRouter(prefix="/api/v1/reservations", tags=["M2 · Réservations & Arbitrage"])
 
+APPROVER_ROLES = frozenset(
+    {UserRole.ADMIN, UserRole.A3, UserRole.N1, UserRole.N2, UserRole.N3}
+)
+
 
 class ReservationCreateRequest(BaseModel):
     room_id: uuid.UUID
@@ -133,6 +137,8 @@ async def list_reservations(
     db: AsyncSession = Depends(get_db),
 ) -> list[ReservationOut]:
     conditions = []
+    if current_user.role not in APPROVER_ROLES:
+        conditions.append(Reservation.requester_id == current_user.id)
     if room_id is not None:
         conditions.append(Reservation.room_id == room_id)
     if status_filter is not None:
@@ -244,6 +250,17 @@ async def get_reservation(
             detail={
                 "code": "RESERVATION_NOT_FOUND",
                 "message": "Réservation introuvable.",
+            },
+        )
+    if (
+        current_user.role not in APPROVER_ROLES
+        and row.requester_id != current_user.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "FORBIDDEN_RESERVATION_ACCESS",
+                "message": "Accès réservé au demandeur ou aux validateurs.",
             },
         )
     return to_reservation_out(row)

@@ -222,6 +222,27 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
             created_reservation_ids.append(a2_res_id)
             assert a2_book.json()["reservation"]["status"] == "demandee"
 
+            a1_pending = await client.get(
+                "/api/v1/reservations",
+                headers=a1_headers,
+                params={"status": "demandee"},
+            )
+            assert a1_pending.status_code == 200
+            assert all(r["id"] != str(a2_res_id) for r in a1_pending.json())
+
+            a1_other_detail = await client.get(
+                f"/api/v1/reservations/{a2_res_id}", headers=a1_headers
+            )
+            assert a1_other_detail.status_code == 403
+
+            n2_pending = await client.get(
+                "/api/v1/reservations",
+                headers=n2_headers,
+                params={"status": "demandee"},
+            )
+            assert n2_pending.status_code == 200
+            assert any(r["id"] == str(a2_res_id) for r in n2_pending.json())
+
             confirm_a2 = await client.post(
                 f"/api/v1/reservations/{a2_res_id}/decision",
                 headers=n2_headers,
@@ -274,6 +295,18 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
             )
             assert a2_notifs.status_code == 200
             assert a2_notifs.json()["unread_count"] >= 1
+
+            read_all_res = await client.patch(
+                "/api/v1/notifications/read-all", headers=a2_headers
+            )
+            assert read_all_res.status_code == 200
+            assert read_all_res.json()["updated"] >= 1
+
+            a2_notifs_after = await client.get(
+                "/api/v1/notifications", headers=a2_headers
+            )
+            assert a2_notifs_after.status_code == 200
+            assert a2_notifs_after.json()["unread_count"] == 0
 
             approve_arb = await client.post(
                 f"/api/v1/reservations/{exam_res_id}/decision",

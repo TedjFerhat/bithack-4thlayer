@@ -27,6 +27,7 @@ from app.services.realtime import (
     bump_rooms_cache_version,
     publish_calendar_event,
 )
+from app.services.ubma_llm import call_ubma_deepseek_text
 
 
 class ArbitrageProposalDetailOut(BaseModel):
@@ -95,6 +96,42 @@ def build_domino_reasoning(
     )
 
 
+async def build_domino_reasoning_with_llm(
+    *,
+    trigger_type: ArbitrageTriggerType,
+    trigger_label: str,
+    displaced: Reservation,
+    original_room: Room,
+    best_alt: AlternativeSlotOut,
+) -> str:
+    fallback = build_domino_reasoning(
+        trigger_type=trigger_type,
+        trigger_label=trigger_label,
+        displaced=displaced,
+        original_room=original_room,
+        best_alt=best_alt,
+    )
+    task_instruction = (
+        "Rédige en français administratif sobre (1 à 2 phrases maximum) la justification "
+        "d'une décision d'arbitrage Domino UBMAsys en citant la règle de priorité CDC R13, "
+        "la préservation de capacité/équipements et la proximité entre Bloc H/J/K/Départements."
+    )
+    user_payload = (
+        f"Déclencheur: {trigger_type.value} ({trigger_label})\n"
+        f"Réservation déplacée: {displaced.usage_type.value} (rang {displaced.priority_rank}, {displaced.headcount} places)\n"
+        f"Salle d'origine: {original_room.code}\n"
+        f"Salle proposée: {best_alt.room_code} (capacité {best_alt.max_capacity}, "
+        f"{'même bâtiment' if best_alt.same_building else 'bâtiment adjacent'}, "
+        f"{'même créneau' if best_alt.same_time_slot else 'créneau décalé'})"
+    )
+    llm_text = await call_ubma_deepseek_text(
+        task_instruction=task_instruction,
+        user_payload=user_payload,
+        temperature=0.2,
+    )
+    return llm_text or fallback
+
+
 async def create_domino_proposal_for_reservation(
     db: AsyncSession,
     *,
@@ -115,7 +152,7 @@ async def create_domino_proposal_for_reservation(
     if not alternatives:
         return None, []
     best = alternatives[0]
-    reasoning = build_domino_reasoning(
+    reasoning = await build_domino_reasoning_with_llm(
         trigger_type=trigger_type,
         trigger_label=trigger_label,
         displaced=displaced,

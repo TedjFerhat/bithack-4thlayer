@@ -4,7 +4,6 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Lock, Mail } from "lucide-react";
-import { DemoAccountChips } from "@/components/auth/demo-account-chips";
 import { TotpMfaModal } from "@/components/auth/totp-mfa-modal";
 import { TurnstileWidget } from "@/components/auth/turnstile-widget";
 import { ApiError, loginApi, type AuthTokenResponse } from "@/lib/api";
@@ -44,6 +43,7 @@ export default function LoginPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (mfaChallenge) return;
     const cleanedEmail = email.trim().toLowerCase();
     if (!UBMA_DOMAIN_REGEX.test(cleanedEmail)) {
       setErrorMsg(t("domainError"));
@@ -77,52 +77,49 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center px-4 py-8">
-      <div className="mb-5 flex w-full max-w-xl items-center justify-between gap-2">
-        <div className="flex items-center gap-3">
+    <main className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] px-4 py-10">
+      <div className="mb-4 flex w-full max-w-md items-center justify-end gap-1.5">
+        {(["fr", "ar", "en"] as Locale[]).map((code) => (
+          <button
+            key={code}
+            type="button"
+            onClick={() => setLocale(code)}
+            className={`lg-chip min-h-[34px] rounded-lg px-2.5 font-mono text-xs font-semibold uppercase transition ${
+              locale === code
+                ? "border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
+                : "text-[var(--text-secondary)]"
+            }`}
+          >
+            {code}
+          </button>
+        ))}
+      </div>
+
+      <section className="w-full max-w-md rounded-3xl border border-slate-200/90 bg-white p-7 shadow-[0_18px_48px_-16px_rgba(15,23,42,0.12)] sm:p-8">
+        <div className="flex flex-col items-center text-center">
           <img
             src="/ubmasys-logo.png"
             alt="UBMAsys"
-            className="h-11 w-auto shrink-0 object-contain"
+            className="h-14 w-auto object-contain"
           />
-          <div>
-            <p className="font-display text-base font-bold tracking-tight text-[var(--text-primary)]">
-              {t("brandTitle")}
-            </p>
-            <p className="text-xs text-[var(--text-muted)]">
-              {t("brandSubtitle")}
-            </p>
-          </div>
+          <p className="mt-3 font-display text-lg font-bold tracking-tight text-[var(--text-primary)]">
+            {t("brandTitle")}
+          </p>
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            {t("brandSubtitle")}
+          </p>
         </div>
-        <div className="flex items-center gap-1.5">
-          {(["fr", "ar", "en"] as Locale[]).map((code) => (
-            <button
-              key={code}
-              type="button"
-              onClick={() => setLocale(code)}
-              className={`lg-chip min-h-[36px] rounded-lg px-2.5 font-mono text-xs font-semibold uppercase ${
-                locale === code
-                  ? "border-[var(--ubma-emerald)] text-[var(--ubma-emerald)]"
-                  : "text-[var(--text-secondary)]"
-              }`}
-            >
-              {code}
-            </button>
-          ))}
-        </div>
-      </div>
 
-      <section className="lg-panel w-full max-w-xl rounded-3xl p-6 sm:p-8">
-        <header className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+        <div className="mt-6 border-t border-slate-100 pt-6">
+          <h1 className="font-display text-base font-semibold tracking-tight text-[var(--text-primary)]">
             {t("loginTitle")}
           </h1>
-          <p className="text-sm text-[var(--text-secondary)]">
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
             {t("loginSubtitle")}
           </p>
-        </header>
+        </div>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div className="space-y-1.5">
             <label
               htmlFor="login-email"
@@ -136,10 +133,11 @@ export default function LoginPage() {
                 id="login-email"
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={t("emailPlaceholder")}
-                className="min-h-[44px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-transparent ps-10 pe-3.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
+                placeholder="prenom.nom@univ-annaba.dz"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white ps-10 pe-3.5 text-sm text-[var(--text-primary)] outline-none transition focus:border-[#0E8A4E] focus:ring-2 focus:ring-[#0E8A4E]/15"
               />
             </div>
             {emailInvalid ? (
@@ -162,17 +160,23 @@ export default function LoginPage() {
                 id="login-password"
                 type="password"
                 required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-transparent ps-10 pe-3.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
+                placeholder="••••••••"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white ps-10 pe-3.5 text-sm text-[var(--text-primary)] outline-none transition focus:border-[#0E8A4E] focus:ring-2 focus:ring-[#0E8A4E]/15"
               />
             </div>
           </div>
 
           <TurnstileWidget
             theme="light"
-            onVerify={setTurnstileToken}
-            onExpire={() => setTurnstileToken("")}
+            onVerify={(tok) => {
+              if (!mfaChallenge) setTurnstileToken(tok);
+            }}
+            onExpire={() => {
+              if (!mfaChallenge) setTurnstileToken("");
+            }}
           />
 
           {errorMsg ? (
@@ -187,30 +191,19 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="min-h-[46px] w-full rounded-xl bg-[var(--ubma-emerald-strong)] px-4 text-sm font-semibold text-white transition hover:opacity-95 disabled:opacity-50"
+            className="min-h-[46px] w-full rounded-xl bg-[#0E8A4E] px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0B7441] disabled:opacity-50"
           >
             {loading ? "…" : t("loginSubmit")}
           </button>
         </form>
 
-        <div className="mt-5 flex items-center justify-end">
+        <div className="mt-5 flex items-center justify-center border-t border-slate-100 pt-4">
           <Link
             href="/register"
             className="text-xs font-medium text-[var(--ubma-blue)] hover:underline"
           >
             {t("switchToRegister")}
           </Link>
-        </div>
-
-        <div className="mt-6 border-t border-[var(--glass-border-subtle)] pt-5">
-          <DemoAccountChips
-            title={t("demoAccountsTitle")}
-            onSelect={(demoEmail, demoPass) => {
-              setEmail(demoEmail);
-              setPassword(demoPass);
-              setErrorMsg(null);
-            }}
-          />
         </div>
       </section>
 

@@ -1,8 +1,8 @@
 export const CAMPUS_CAMERA = {
   center: [7.718903, 36.813573] as [number, number],
   zoom: 17.2,
-  pitch: 45,
-  bearing: -15,
+  pitch: 52,
+  bearing: -18,
 };
 
 export type BuildingAnchorCode =

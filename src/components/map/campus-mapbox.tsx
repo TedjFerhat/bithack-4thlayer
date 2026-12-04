@@ -97,10 +97,14 @@ export function CampusMapbox({
 
     const map = new mapboxgl.Map({
       container: containerRef.current,
-      style:
-        theme === "dark"
-          ? "mapbox://styles/mapbox/dark-v11"
-          : "mapbox://styles/mapbox/light-v11",
+      style: "mapbox://styles/mapbox/standard",
+      config: {
+        basemap: {
+          lightPreset: theme === "dark" ? "dusk" : "day",
+          show3dObjects: true,
+          showPointOfInterestLabels: false,
+        },
+      },
       center: CAMPUS_CAMERA.center,
       zoom: CAMPUS_CAMERA.zoom,
       pitch: CAMPUS_CAMERA.pitch,
@@ -114,8 +118,40 @@ export function CampusMapbox({
       "bottom-right",
     );
 
+    let fallbackApplied = false;
+
     map.on("style.load", () => {
-      add3DBuildingsLayer(map, theme);
+      if (fallbackApplied) {
+        add3DBuildingsLayer(map, theme);
+        return;
+      }
+      try {
+        map.setConfigProperty(
+          "basemap",
+          "lightPreset",
+          theme === "dark" ? "dusk" : "day",
+        );
+        map.setConfigProperty("basemap", "show3dObjects", true);
+        map.setConfigProperty("basemap", "showPointOfInterestLabels", false);
+      } catch {
+        fallbackApplied = true;
+        map.setStyle(
+          theme === "dark"
+            ? "mapbox://styles/mapbox/dark-v11"
+            : "mapbox://styles/mapbox/streets-v12",
+        );
+      }
+    });
+
+    map.on("error", () => {
+      if (!fallbackApplied && !map.getSource("composite")) {
+        fallbackApplied = true;
+        map.setStyle(
+          theme === "dark"
+            ? "mapbox://styles/mapbox/dark-v11"
+            : "mapbox://styles/mapbox/streets-v12",
+        );
+      }
     });
 
     mapRef.current = map;
@@ -141,7 +177,7 @@ export function CampusMapbox({
           center: anchor.coordinates,
           zoom: anchor.flyToZoom,
           pitch: 52,
-          bearing: -15,
+          bearing: -18,
           duration: 900,
           essential: true,
         });

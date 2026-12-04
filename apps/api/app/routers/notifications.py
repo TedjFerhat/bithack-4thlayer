@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_current_user
 from app.db import get_db
@@ -29,6 +29,10 @@ class NotificationOut(BaseModel):
 class NotificationFeedResponse(BaseModel):
     items: list[NotificationOut]
     unread_count: int
+
+
+class NotificationReadAllResponse(BaseModel):
+    updated: int
 
 
 def _to_out(row: Notification) -> NotificationOut:
@@ -87,6 +91,25 @@ async def list_notifications(
         items=[_to_out(row) for row in rows],
         unread_count=unread_count,
     )
+
+
+@router.patch("/read-all", response_model=NotificationReadAllResponse)
+async def mark_all_notifications_read(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> NotificationReadAllResponse:
+    result = await db.execute(
+        update(Notification)
+        .where(
+            and_(
+                Notification.user_id == current_user.id,
+                Notification.is_read.is_(False),
+            )
+        )
+        .values(is_read=True)
+    )
+    await db.commit()
+    return NotificationReadAllResponse(updated=int(result.rowcount or 0))
 
 
 @router.patch("/{notification_id}/read", response_model=NotificationOut)

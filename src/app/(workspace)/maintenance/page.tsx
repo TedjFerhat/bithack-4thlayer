@@ -390,10 +390,29 @@ function MaintenanceInner() {
                 </button>
               </div>
 
-              {triage?.exam_escalation_flag ? (
-                <div className="flex items-start gap-2 rounded-xl bg-[var(--ubma-crimson-soft)] p-3 text-xs font-semibold text-[var(--ubma-crimson)]">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{triage.description_fr}</span>
+              {triage ? (
+                <div
+                  className={`space-y-1.5 rounded-xl border p-3 text-xs ${
+                    triage.exam_escalation_flag
+                      ? "border-[var(--ubma-crimson)] bg-[var(--ubma-crimson-soft)] text-[var(--ubma-crimson)]"
+                      : "border-[var(--ubma-blue)] bg-[var(--ubma-blue-soft)] text-[var(--text-primary)]"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] font-semibold">
+                    <span>
+                      IA ({triage.provider === "llm" ? "Gemini Vision" : "Fallback"}) ·{" "}
+                      {triage.fault_category.toUpperCase()} · {formatUrgency(triage.urgency, locale)}
+                    </span>
+                    <span className="tabular-nums">
+                      {triage.r7_estimated_cost} DZD ({triage.r7_budget_precheck})
+                    </span>
+                  </div>
+                  {triage.exam_escalation_flag ? (
+                    <div className="flex items-start gap-2 font-semibold">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{triage.description_fr}</span>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
