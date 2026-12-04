@@ -70,6 +70,7 @@ class RoomOut(BaseModel):
     nominal_capacity: int
     max_capacity: int
     equipment: dict[str, bool]
+    diploma_programs: list[str] = Field(default_factory=list)
     responsible_user_id: Optional[uuid.UUID]
     status: RoomStatus
     qr_passport_token: uuid.UUID
@@ -108,6 +109,7 @@ class RoomCreateRequest(BaseModel):
     nominal_capacity: int = Field(gt=0)
     max_capacity: int = Field(gt=0)
     equipment: RoomEquipmentFlags = Field(default_factory=RoomEquipmentFlags)
+    diploma_programs: list[str] = Field(default_factory=list)
     responsible_user_id: Optional[uuid.UUID] = None
     status: RoomStatus = RoomStatus.DISPONIBLE
 
@@ -119,11 +121,43 @@ class RoomUpdateRequest(BaseModel):
     nominal_capacity: Optional[int] = Field(default=None, gt=0)
     max_capacity: Optional[int] = Field(default=None, gt=0)
     equipment: Optional[RoomEquipmentFlags] = None
+    diploma_programs: Optional[list[str]] = None
     responsible_user_id: Optional[uuid.UUID] = None
     status: Optional[RoomStatus] = None
 
 
+def _normalize_diplomas(items: list[str] | None) -> list[str]:
+    if not items:
+        return []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for raw in items:
+        val = str(raw).strip()
+        if val and val not in seen:
+            seen.add(val)
+            cleaned.append(val)
+    return cleaned
+
+
+def _extract_equipment_and_diplomas(
+    raw_equipment: dict[str, Any] | None,
+) -> tuple[dict[str, bool], list[str]]:
+    raw = raw_equipment or {}
+    flags = {
+        k: bool(raw.get(k, False))
+        for k in ALLOWED_EQUIPMENT_FLAGS
+    }
+    raw_diplomas = raw.get("diploma_programs", [])
+    diplomas = (
+        _normalize_diplomas([str(x) for x in raw_diplomas])
+        if isinstance(raw_diplomas, list)
+        else []
+    )
+    return flags, diplomas
+
+
 def _to_room_out(room: Room) -> RoomOut:
+    eq_flags, diplomas = _extract_equipment_and_diplomas(room.equipment)
     return RoomOut(
         id=room.id,
         code=room.code,
@@ -134,7 +168,8 @@ def _to_room_out(room: Room) -> RoomOut:
         space_type=room.space_type,
         nominal_capacity=room.nominal_capacity,
         max_capacity=room.max_capacity,
-        equipment=room.equipment,
+        equipment=eq_flags,
+        diploma_programs=diplomas,
         responsible_user_id=room.responsible_user_id,
         status=room.status,
         qr_passport_token=room.qr_passport_token,
@@ -242,6 +277,7 @@ async def search_rooms(
     unit_id: Optional[uuid.UUID] = None,
     min_capacity: Optional[int] = Query(default=None, ge=1),
     equipment: Optional[list[str]] = Query(default=None),
+    diploma: Optional[str] = None,
     status_filter: Optional[RoomStatus] = Query(default=None, alias="status"),
     available_start: Optional[datetime] = None,
     available_end: Optional[datetime] = None,
@@ -272,6 +308,7 @@ async def search_rooms(
         )
 
     eq_filter = _parse_equipment_query(equipment)
+    diploma_filter = diploma.strip() if diploma and diploma.strip() else None
 
     cache_params = {
         "space_type": space_type.value if space_type else None,
@@ -279,6 +316,7 @@ async def search_rooms(
         "unit_id": str(unit_id) if unit_id else None,
         "min_capacity": min_capacity,
         "equipment": sorted(eq_filter.keys()),
+        "diploma": diploma_filter,
         "status": status_filter.value if status_filter else None,
         "available_start": available_start.isoformat()
         if available_start
@@ -315,6 +353,12 @@ async def search_rooms(
         conditions.append(Room.max_capacity >= min_capacity)
     if eq_filter:
         conditions.append(Room.equipment.cast(JSONB).contains(eq_filter))
+    if diploma_filter:
+        conditions.append(
+            Room.equipment.cast(JSONB).contains(
+                {"diploma_programs": [diploma_filter]}
+            )
+        )
     if status_filter is not None:
         conditions.append(Room.status == status_filter)
 
@@ -621,6 +665,10 @@ async def create_room(
         target_building_id=body.building_id,
     )
 
+    equipment_payload: dict[str, Any] = body.equipment.model_dump()
+    equipment_payload["diploma_programs"] = _normalize_diplomas(
+        body.diploma_programs
+    )
     room = Room(
         code=body.code.strip().upper(),
         name=body.name.strip(),
@@ -630,7 +678,7 @@ async def create_room(
         space_type=body.space_type,
         nominal_capacity=body.nominal_capacity,
         max_capacity=body.max_capacity,
-        equipment=body.equipment.model_dump(),
+        equipment=equipment_payload,
         responsible_user_id=body.responsible_user_id,
         status=body.status,
     )
@@ -717,8 +765,23 @@ async def update_room(
         room.space_type = body.space_type
     room.nominal_capacity = next_nominal
     room.max_capacity = next_max
-    if body.equipment is not None:
-        room.equipment = body.equipment.model_dump()
+    existing_flags, existing_diplomas = _extract_equipment_and_diplomas(
+        room.equipment
+    )
+    if body.equipment is not None or body.diploma_programs is not None:
+        next_flags = (
+            body.equipment.model_dump()
+            if body.equipment is not None
+            else existing_flags
+        )
+        next_diplomas = (
+            _normalize_diplomas(body.diploma_programs)
+            if body.diploma_programs is not None
+            else existing_diplomas
+        )
+        next_payload: dict[str, Any] = dict(next_flags)
+        next_payload["diploma_programs"] = next_diplomas
+        room.equipment = next_payload
     if body.responsible_user_id is not None:
         room.responsible_user_id = body.responsible_user_id
     if body.status is not None:

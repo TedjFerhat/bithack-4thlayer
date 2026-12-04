@@ -1,0 +1,129 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Bell, CheckCheck } from "lucide-react";
+import {
+  getNotificationsApi,
+  markNotificationReadApi,
+  type NotificationOut,
+} from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { useI18n } from "@/lib/i18n";
+
+export function NotificationsBell() {
+  const { accessToken } = useAuth();
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<NotificationOut[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadNotifications = useCallback(async () => {
+    if (!accessToken) return;
+    try {
+      const feed = await getNotificationsApi();
+      setItems(feed.items);
+      setUnreadCount(feed.unread_count);
+    } catch {
+      return;
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadNotifications();
+    });
+    const timer = window.setInterval(loadNotifications, 20000);
+    return () => window.clearInterval(timer);
+  }, [loadNotifications]);
+
+  async function handleMarkRead(id: string) {
+    try {
+      await markNotificationReadApi(id);
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, is_read: true } : item,
+        ),
+      );
+      setUnreadCount((prev) => Math.max(0, prev - 1));
+    } catch {
+      return;
+    }
+  }
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next) loadNotifications();
+        }}
+        aria-label={t("notificationsTitle")}
+        className="lg-chip relative flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+      >
+        <Bell className="h-4 w-4" />
+        {unreadCount > 0 ? (
+          <span className="tabular-nums absolute -top-1 -end-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--ubma-crimson-strong)] px-1 font-mono text-[10px] font-bold text-white">
+            {unreadCount > 99 ? "99+" : unreadCount}
+          </span>
+        ) : null}
+      </button>
+
+      {open ? (
+        <div
+          className="lg-menu absolute end-0 top-12 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl p-3"
+          role="region"
+          aria-label={t("notificationsTitle")}
+        >
+          <div className="flex items-center justify-between border-b border-[var(--glass-border-subtle)] px-2 pb-2">
+            <span className="text-xs font-semibold text-[var(--text-primary)]">
+              {t("notificationsTitle")}
+            </span>
+            <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+              {unreadCount}
+            </span>
+          </div>
+
+          <div className="mt-2 max-h-72 space-y-1.5 overflow-y-auto">
+            {items.length === 0 ? (
+              <p className="px-2 py-4 text-center text-xs text-[var(--text-muted)]">
+                {t("notificationsEmpty")}
+              </p>
+            ) : (
+              items.slice(0, 12).map((item) => (
+                <div
+                  key={item.id}
+                  className={`rounded-xl px-3 py-2 text-start ${
+                    item.is_read
+                      ? "opacity-70"
+                      : "border border-[var(--glass-border-subtle)] bg-[var(--ubma-emerald-soft)]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      {item.title}
+                    </p>
+                    {!item.is_read ? (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkRead(item.id)}
+                        title={t("markAsRead")}
+                        className="shrink-0 text-[var(--ubma-emerald)] hover:opacity-80"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {item.body}
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
