@@ -91,6 +91,8 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
     future_day = (datetime.now(ALGIERS_TZ) + timedelta(days=25)).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
+    while future_day.weekday() != 6:
+        future_day += timedelta(days=1)
     slot_start = future_day.replace(hour=9)
     slot_end = future_day.replace(hour=11)
     suffix = uuid.uuid4().hex[:6].upper()
@@ -116,6 +118,7 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
                         space_type=RoomSpaceType.TD,
                         nominal_capacity=40,
                         max_capacity=50,
+                        exam_capacity=20,
                         equipment={
                             "vp": True,
                             "tbi": True,
@@ -251,7 +254,7 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
             assert confirm_a2.status_code == 200
             assert confirm_a2.json()["status"] == "confirmee"
 
-            a1_conflict = await client.post(
+            a1_blocked = await client.post(
                 "/api/v1/reservations",
                 headers=a1_headers,
                 json={
@@ -264,9 +267,25 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
                     "required_equipment": {"vp": True},
                 },
             )
-            assert a1_conflict.status_code == 409
-            a1_detail = a1_conflict.json()["detail"]
-            assert len(a1_detail["alternatives"]) >= 3
+            assert a1_blocked.status_code == 403
+            assert a1_blocked.json()["detail"]["rule_code"] == "RG-09"
+
+            a2_conflict = await client.post(
+                "/api/v1/reservations",
+                headers=a2_headers,
+                json={
+                    "room_id": target_room["id"],
+                    "start_time": slot_start.isoformat(),
+                    "end_time": slot_end.isoformat(),
+                    "motif": "Réunion conflit RE-03",
+                    "usage_type": "reunion",
+                    "headcount": 20,
+                    "required_equipment": {"vp": True},
+                },
+            )
+            assert a2_conflict.status_code == 409
+            a2_detail = a2_conflict.json()["detail"]
+            assert len(a2_detail["alternatives"]) >= 3
 
             exam_arb = await client.post(
                 "/api/v1/reservations",
@@ -277,7 +296,7 @@ async def test_part4_core_m1_m2_m3_m5_flows() -> None:
                     "end_time": slot_end.isoformat(),
                     "motif": "Examen Algorithmique RE-04",
                     "usage_type": "examen",
-                    "headcount": 40,
+                    "headcount": 15,
                     "required_equipment": {"vp": True, "pmr": True},
                 },
             )

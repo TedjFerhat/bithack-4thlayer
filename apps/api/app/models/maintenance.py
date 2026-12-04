@@ -11,6 +11,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    SmallInteger,
     String,
     Text,
     func,
@@ -114,6 +115,31 @@ class MaintenanceTicket(Base):
         nullable=False,
         server_default=text("false"),
     )
+    inventory_item_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("inventory_items.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    due_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    escalation_level: Mapped[int] = mapped_column(
+        SmallInteger,
+        nullable=False,
+        server_default=text("0"),
+    )
+    is_blocking: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )
+    is_recurring_alert: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -156,6 +182,10 @@ class MaintenanceTicket(Base):
             "scheduled_start IS NULL OR scheduled_end IS NULL OR scheduled_end > scheduled_start",
             name="chk_maintenance_schedule_window",
         ),
+        CheckConstraint(
+            "escalation_level BETWEEN 0 AND 2",
+            name="chk_maintenance_escalation_level",
+        ),
         Index(
             "idx_maintenance_tickets_room_status",
             "room_id",
@@ -163,6 +193,14 @@ class MaintenanceTicket(Base):
             "urgency",
         ),
         Index("idx_maintenance_tickets_reporter_id", "reporter_id"),
+        Index(
+            "idx_maintenance_overdue_scan",
+            "status",
+            "due_at",
+            "escalation_level",
+            postgresql_where=text("status NOT IN ('resolu', 'cloture')"),
+        ),
+        Index("idx_maintenance_room_created_30d", "room_id", "created_at"),
     )
 
 

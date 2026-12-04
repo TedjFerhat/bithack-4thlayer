@@ -11,10 +11,14 @@ from app.models import (
     ArbitrageProposal,
     ArbitrageStatus,
     ArbitrageTriggerType,
+    MaintenanceStatus,
+    MaintenanceTicket,
     PriorityRule,
+    PropertyUnit,
     Reservation,
     ReservationSource,
     ReservationStatus,
+    ReservationUsageStatus,
     ReservationUsageType,
     Room,
     RoomSpaceType,
@@ -28,13 +32,26 @@ from app.services.alternatives import (
     normalize_equipment_filter,
     room_has_equipment,
 )
+from app.services.clock import get_effective_now
 from app.services.domino_arbitrage import (
     create_domino_proposal_for_reservation,
 )
+from app.services.mailer import send_smtp_email
 from app.services.notifications import create_user_notifications
 from app.services.realtime import (
     bump_rooms_cache_version,
     publish_calendar_event,
+)
+from app.services.rules_v2 import (
+    get_effective_priority_rank,
+    is_space_type_compatible,
+    validate_rg01_rectorat_scope,
+    validate_rg02_department_attribution,
+    validate_rg04_academic_calendar,
+    validate_rg05_opening_hours,
+    validate_rg07_capacity,
+    validate_rg09_student_forbidden,
+    validate_rg10_advance_window,
 )
 
 AUTO_CONFIRM_ROLES: frozenset[UserRole] = frozenset(
@@ -57,6 +74,11 @@ class ReservationOut(BaseModel):
     rejection_reason: Optional[str] = None
     series_id: Optional[uuid.UUID] = None
     source: ReservationSource
+    attendance_opened: Optional[bool] = None
+    usage_status: ReservationUsageStatus = ReservationUsageStatus.INCONNU
+    activity_mode: Optional[str] = None
+    override_calendar: bool = False
+    reminder_48h_sent: bool = False
     idempotency_key: Optional[str] = None
     qr_access_token: uuid.UUID
     validated_by: Optional[uuid.UUID] = None
@@ -103,6 +125,11 @@ def to_reservation_out(row: Reservation) -> ReservationOut:
         rejection_reason=row.rejection_reason,
         series_id=row.series_id,
         source=row.source,
+        attendance_opened=row.attendance_opened,
+        usage_status=row.usage_status,
+        activity_mode=row.activity_mode,
+        override_calendar=row.override_calendar,
+        reminder_48h_sent=row.reminder_48h_sent,
         idempotency_key=row.idempotency_key,
         qr_access_token=row.qr_access_token,
         validated_by=row.validated_by,
@@ -116,14 +143,18 @@ def _conflict_exception(
     code: str,
     message: str,
     alternatives: list[AlternativeSlotOut],
+    rule_code: str | None = None,
 ) -> HTTPException:
+    detail: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "alternatives": [alt.model_dump(mode="json") for alt in alternatives],
+    }
+    if rule_code:
+        detail["rule_code"] = rule_code
     return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
-        detail={
-            "code": code,
-            "message": message,
-            "alternatives": [alt.model_dump(mode="json") for alt in alternatives],
-        },
+        detail=detail,
     )
 
 
@@ -152,6 +183,9 @@ async def create_reservation_core(
     idempotency_key: str | None = None,
     series_id: uuid.UUID | None = None,
     bypass_rbac: bool = False,
+    activity_mode: str | None = None,
+    override_calendar: bool = False,
+    override_advance_window: bool = False,
 ) -> tuple[int, ReservationCreateOutcome]:
     if end_time <= start_time:
         raise HTTPException(
@@ -161,6 +195,9 @@ async def create_reservation_core(
                 "message": "end_time doit être postérieur à start_time.",
             },
         )
+
+    if not bypass_rbac:
+        await validate_rg09_student_forbidden(db, actor)
 
     if idempotency_key:
         existing_idem = (
@@ -204,17 +241,14 @@ async def create_reservation_core(
         )
 
     if not bypass_rbac:
-        if (
-            actor.role == UserRole.A1
-            and usage_type != ReservationUsageType.USAGE_LIBRE
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "code": "A1_RESTRICTED_USAGE_TYPE",
-                    "message": "Le rôle A1 ne peut réserver qu'en usage_libre.",
-                },
-            )
+        validate_rg01_rectorat_scope(room, actor, source)
+        await validate_rg02_department_attribution(
+            db,
+            room=room,
+            actor=actor,
+            start_time=start_time,
+            end_time=end_time,
+        )
         if (
             actor.role == UserRole.N4
             and room.space_type != RoomSpaceType.LABO_PEDAGOGIQUE
@@ -227,20 +261,71 @@ async def create_reservation_core(
                 },
             )
 
-    if headcount > room.max_capacity:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "code": "CAPACITY_EXCEEDED",
-                "message": f"Effectif ({headcount}) supérieur à la capacité maximale ({room.max_capacity}).",
-            },
+    now_eff = await get_effective_now()
+    validate_rg10_advance_window(
+        start_time=start_time,
+        source=source,
+        actor=actor,
+        now_eff=now_eff,
+        override_advance_window=override_advance_window,
+    )
+    await validate_rg04_academic_calendar(
+        db,
+        start_time=start_time,
+        actor=actor,
+        override_calendar=override_calendar,
+    )
+    building = (
+        await db.execute(
+            select(PropertyUnit).where(PropertyUnit.id == room.building_id)
         )
+    ).scalar_one_or_none()
+    if building is not None:
+        rg05_err = await validate_rg05_opening_hours(
+            db,
+            building=building,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        if rg05_err is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "code": "OUTSIDE_BUILDING_OPENING_HOURS",
+                    "rule_code": "RG-05",
+                    "message": rg05_err,
+                },
+            )
+
+    validate_rg07_capacity(
+        room,
+        usage_type=usage_type,
+        activity_mode=activity_mode,
+        headcount=headcount,
+    )
 
     normalized_eq = normalize_equipment_filter(required_equipment)
     labo_only = (not bypass_rbac) and actor.role == UserRole.N4
 
-    if room.status == RoomStatus.MAINTENANCE or not room_has_equipment(
-        room.equipment, normalized_eq
+    blocking_ticket_id = (
+        await db.execute(
+            select(MaintenanceTicket.id).where(
+                and_(
+                    MaintenanceTicket.room_id == room.id,
+                    MaintenanceTicket.is_blocking.is_(True),
+                    MaintenanceTicket.status.notin_(
+                        [MaintenanceStatus.RESOLU, MaintenanceStatus.CLOTURE]
+                    ),
+                )
+            )
+        )
+    ).scalar_one_or_none()
+
+    if (
+        room.status == RoomStatus.MAINTENANCE
+        or blocking_ticket_id is not None
+        or not room_has_equipment(room.equipment, normalized_eq)
+        or not is_space_type_compatible(room, activity_mode)
     ):
         alternatives = await find_compatible_alternatives(
             db,
@@ -252,18 +337,17 @@ async def create_reservation_core(
             labo_only=labo_only,
         )
         raise _conflict_exception(
-            code="ROOM_MAINTENANCE_OR_EQUIPMENT_MISMATCH",
-            message="Salle en maintenance ou équipements requis manquants.",
+            code="ROOM_MAINTENANCE_OR_INCOMPATIBLE_TYPE",
+            rule_code="RG-06",
+            message="RG-06 : Salle en maintenance, type incompatible avec l'activité, ou équipements requis manquants.",
             alternatives=alternatives,
         )
 
-    rule = (
-        await db.execute(
-            select(PriorityRule).where(PriorityRule.usage_type == usage_type)
-        )
-    ).scalar_one_or_none()
-    priority_rank = rule.rank if rule is not None else 5
-    auto_approve = bool(rule.auto_approve) if rule is not None else False
+    priority_rank, auto_approve = await get_effective_priority_rank(
+        db,
+        usage_type=usage_type,
+        start_time=start_time,
+    )
 
     overlap_stmt = (
         select(Reservation)
@@ -304,6 +388,8 @@ async def create_reservation_core(
             status=target_status,
             series_id=series_id,
             source=source,
+            activity_mode=activity_mode,
+            override_calendar=override_calendar,
             idempotency_key=idempotency_key,
             validated_by=actor.id if should_confirm else None,
         )
@@ -411,6 +497,8 @@ async def create_reservation_core(
             status=ReservationStatus.EN_ARBITRAGE,
             series_id=series_id,
             source=source,
+            activity_mode=activity_mode,
+            override_calendar=override_calendar,
             idempotency_key=idempotency_key,
         )
         db.add(incoming)
@@ -462,6 +550,20 @@ async def create_reservation_core(
         )
         await db.commit()
         await db.refresh(incoming)
+        displaced_user = (
+            await db.execute(
+                select(User).where(User.id == primary_displaced.requester_id)
+            )
+        ).scalar_one_or_none()
+        if displaced_user is not None:
+            await send_smtp_email(
+                [displaced_user.email],
+                f"[UBMAsys][RG-08] Arbitrage prioritaire — {room.code}",
+                (
+                    f"Une demande {usage_type.value} (rang {priority_rank}) entre en conflit "
+                    f"avec votre réservation en {room.code} ({primary_displaced.start_time.isoformat()})."
+                ),
+            )
         await bump_rooms_cache_version()
         await publish_calendar_event(
             event_type="reservation.arbitrage_opened",
@@ -495,7 +597,8 @@ async def create_reservation_core(
     )
     raise _conflict_exception(
         code="TIME_SLOT_CONFLICT",
-        message="Salle déjà occupée sur ce créneau par une réservation de priorité supérieure ou égale.",
+        rule_code="RG-08",
+        message="RG-08 : Salle déjà occupée sur ce créneau par une réservation de priorité supérieure ou égale.",
         alternatives=alternatives,
     )
 
@@ -866,6 +969,9 @@ async def create_recurring_series_core(
     tz_offset_minutes: int,
     source: ReservationSource,
     bypass_rbac: bool = False,
+    activity_mode: str | None = None,
+    override_calendar: bool = False,
+    override_advance_window: bool = False,
 ) -> RecurringReservationOutcome:
     if end_date < start_date:
         raise HTTPException(
@@ -926,6 +1032,9 @@ async def create_recurring_series_core(
                 source=source,
                 series_id=series_id,
                 bypass_rbac=bypass_rbac,
+                activity_mode=activity_mode,
+                override_calendar=override_calendar,
+                override_advance_window=override_advance_window,
             )
             if code == status.HTTP_202_ACCEPTED:
                 arbitrage_list.append(outcome)
@@ -947,6 +1056,21 @@ async def create_recurring_series_core(
                             exc.detail.get("message", "Conflit de réservation")
                         ),
                         alternatives=parsed_alts,
+                    )
+                )
+            elif (
+                exc.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+                and isinstance(exc.detail, dict)
+                and exc.detail.get("rule_code") == "RG-04"
+            ):
+                conflicts.append(
+                    RecurringConflictOut(
+                        start_time=occ_start,
+                        end_time=occ_end,
+                        reason=str(
+                            exc.detail.get("message", "Jour férié ou vacances")
+                        ),
+                        alternatives=[],
                     )
                 )
             else:

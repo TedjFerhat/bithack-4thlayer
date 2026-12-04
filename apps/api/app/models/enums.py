@@ -5,10 +5,17 @@ from sqlalchemy.dialects import postgresql
 class PropertyUnitType(str, enum.Enum):
     UNIVERSITE = "universite"
     FACULTE = "faculte"
+    DEPARTEMENT = "departement"
+    RECTORAT = "rectorat"
     BATIMENT = "batiment"
     BLOC = "bloc"
     ETAGE = "etage"
     LOCAL = "local"
+
+
+class RoomOwnerScope(str, enum.Enum):
+    FACULTE = "faculte"
+    RECTORAT = "rectorat"
 
 
 class UserRole(str, enum.Enum):
@@ -20,6 +27,31 @@ class UserRole(str, enum.Enum):
     N2 = "N2"
     N3 = "N3"
     N4 = "N4"
+
+
+class UserSubRole(str, enum.Enum):
+    GESTIONNAIRE_SALLES = "gestionnaire_salles"
+    RESPONSABLE_MAINTENANCE = "responsable_maintenance"
+    AGENT_MAINTENANCE = "agent_maintenance"
+
+
+class InventoryCondition(str, enum.Enum):
+    NEUF = "neuf"
+    BON = "bon"
+    USURE = "usure"
+    HORS_SERVICE = "hors_service"
+
+
+class AttributionStatus(str, enum.Enum):
+    BROUILLON = "brouillon"
+    PUBLIEE = "publiee"
+
+
+class AcademicEventType(str, enum.Enum):
+    JOUR_FERIE = "jour_ferie"
+    VACANCES = "vacances"
+    PERIODE_EXAMENS = "periode_examens"
+    RAMADAN = "ramadan"
 
 
 class RoomSpaceType(str, enum.Enum):
@@ -41,8 +73,16 @@ class ReservationUsageType(str, enum.Enum):
     COURS_REGULIER = "cours_regulier"
     EXAMEN = "examen"
     EVENEMENT = "evenement"
+    MANIFESTATION = "manifestation"
+    SOUTENANCE = "soutenance"
     REUNION = "reunion"
     USAGE_LIBRE = "usage_libre"
+
+
+class ReservationUsageStatus(str, enum.Enum):
+    OUI = "oui"
+    NON = "non"
+    INCONNU = "inconnu"
 
 
 class ReservationStatus(str, enum.Enum):
@@ -75,6 +115,9 @@ class MaintenanceUrgency(str, enum.Enum):
     MOYENNE = "moyenne"
     HAUTE = "haute"
     CRITIQUE = "critique"
+    URGENT = "urgent"
+    IMPORTANT = "important"
+    NORMAL = "normal"
 
 
 class MaintenanceStatus(str, enum.Enum):
@@ -200,6 +243,48 @@ r7_budget_status_enum = postgresql.ENUM(
 notification_channel_enum = postgresql.ENUM(
     NotificationChannel,
     name="notification_channel",
+    values_callable=_values,
+    create_type=False,
+)
+
+room_owner_scope_enum = postgresql.ENUM(
+    RoomOwnerScope,
+    name="room_owner_scope",
+    values_callable=_values,
+    create_type=False,
+)
+
+user_sub_role_enum = postgresql.ENUM(
+    UserSubRole,
+    name="user_sub_role",
+    values_callable=_values,
+    create_type=False,
+)
+
+inventory_condition_enum = postgresql.ENUM(
+    InventoryCondition,
+    name="inventory_condition",
+    values_callable=_values,
+    create_type=False,
+)
+
+attribution_status_enum = postgresql.ENUM(
+    AttributionStatus,
+    name="attribution_status",
+    values_callable=_values,
+    create_type=False,
+)
+
+academic_event_type_enum = postgresql.ENUM(
+    AcademicEventType,
+    name="academic_event_type",
+    values_callable=_values,
+    create_type=False,
+)
+
+reservation_usage_status_enum = postgresql.ENUM(
+    ReservationUsageStatus,
+    name="reservation_usage_status",
     values_callable=_values,
     create_type=False,
 )

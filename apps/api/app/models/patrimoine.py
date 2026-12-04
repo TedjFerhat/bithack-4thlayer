@@ -1,7 +1,8 @@
 import uuid
 from decimal import Decimal
-from typing import Optional
+from typing import Any, Optional
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -17,9 +18,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 from app.models.enums import (
     PropertyUnitType,
+    RoomOwnerScope,
     RoomSpaceType,
     RoomStatus,
     property_unit_type_enum,
+    room_owner_scope_enum,
     room_space_type_enum,
     room_status_enum,
 )
@@ -57,6 +60,24 @@ class PropertyUnit(Base):
         Numeric(15, 2), nullable=True
     )
     plan_file_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    opening_hours: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        server_default=text(
+            '\'{"sun": {"open": "07:30", "close": "18:30"}, '
+            '"mon": {"open": "07:30", "close": "18:30"}, '
+            '"tue": {"open": "07:30", "close": "18:30"}, '
+            '"wed": {"open": "07:30", "close": "18:30"}, '
+            '"thu": {"open": "07:30", "close": "18:30"}, '
+            '"fri": null, "sat": null, '
+            '"ramadan_override": {"open": "08:30", "close": "16:30"}}\'::jsonb'
+        ),
+    )
+    is_map_anchor: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )
 
     parent: Mapped[Optional["PropertyUnit"]] = relationship(
         "PropertyUnit",
@@ -69,6 +90,7 @@ class PropertyUnit(Base):
     )
     users: Mapped[list["User"]] = relationship(
         "User",
+        foreign_keys="User.unit_id",
         back_populates="unit",
     )
     unit_rooms: Mapped[list["Room"]] = relationship(
@@ -135,6 +157,16 @@ class Room(Base):
     )
     nominal_capacity: Mapped[int] = mapped_column(Integer, nullable=False)
     max_capacity: Mapped[int] = mapped_column(Integer, nullable=False)
+    exam_capacity: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default=text("1"),
+    )
+    owner_scope: Mapped[RoomOwnerScope] = mapped_column(
+        room_owner_scope_enum,
+        nullable=False,
+        server_default=text("'faculte'"),
+    )
     equipment: Mapped[dict[str, bool]] = mapped_column(
         JSONB,
         nullable=False,
@@ -188,6 +220,11 @@ class Room(Base):
             "nominal_capacity > 0 AND max_capacity >= nominal_capacity",
             name="chk_rooms_capacity_valid",
         ),
+        CheckConstraint(
+            "exam_capacity > 0 AND exam_capacity <= max_capacity",
+            name="chk_rooms_exam_capacity_valid",
+        ),
+        Index("idx_rooms_owner_scope", "owner_scope", "status"),
         CheckConstraint(
             "jsonb_typeof(equipment) = 'object' "
             "AND jsonb_typeof(equipment->'vp') = 'boolean' "

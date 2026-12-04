@@ -7,9 +7,12 @@ from app.core.redis_client import get_redis_client
 from app.db import async_session_factory
 from app.routers.ai import router as ai_router
 from app.routers.arbitrage import router as arbitrage_router
+from app.routers.attributions import router as attributions_router
 from app.routers.auth import router as auth_router
 from app.routers.calendar import router as calendar_router
+from app.routers.dashboards import router as dashboards_router
 from app.routers.interop import router as interop_router
+from app.routers.inventory import router as inventory_router
 from app.routers.maintenance import router as maintenance_router
 from app.routers.notifications import router as notifications_router
 from app.routers.priority_rules import router as priority_rules_router
@@ -53,6 +56,9 @@ app.include_router(maintenance_router)
 app.include_router(ai_router)
 app.include_router(arbitrage_router)
 app.include_router(reports_router)
+app.include_router(attributions_router)
+app.include_router(inventory_router)
+app.include_router(dashboards_router)
 
 
 @app.get("/api/v1/health")

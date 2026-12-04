@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import (
+    InventoryItem,
     MaintenanceStatus,
     MaintenanceTicket,
     MaintenanceUrgency,
@@ -16,8 +17,11 @@ from app.models import (
     PropertyUnit,
     PropertyUnitType,
     Reservation,
+    ReservationSource,
     ReservationStatus,
+    ReservationUsageStatus,
     Room,
+    RoomAttribution,
     RoomSpaceType,
     RoomStatus,
 )
@@ -32,8 +36,10 @@ class RoomOccupancyMetric(BaseModel):
     space_type: RoomSpaceType
     status: RoomStatus
     booked_hours: float
+    real_occupied_hours: float = 0.0
     available_hours: float
     occupancy_rate_pct: float
+    real_occupancy_rate_pct: float = 0.0
     reservations_count: int
 
 
@@ -47,7 +53,11 @@ class OccupancyReportOut(BaseModel):
     available_hours_per_room: float
     total_rooms: int
     average_occupancy_pct: float
+    real_occupancy_pct: float = 0.0
     total_booked_hours: float = 0.0
+    total_real_occupied_hours: float = 0.0
+    unopened_r2_sessions_count: int = 0
+    declared_unused_count: int = 0
     rooms: list[RoomOccupancyMetric]
     ghost_rooms: list[RoomOccupancyMetric]
     peak_hours_histogram: list[PeakHourBucket]
@@ -151,8 +161,11 @@ async def compute_occupancy_report(
     )
 
     hours_by_room: dict[uuid.UUID, float] = {r.id: 0.0 for r in rooms}
+    real_hours_by_room: dict[uuid.UUID, float] = {r.id: 0.0 for r in rooms}
     counts_by_room: dict[uuid.UUID, int] = {r.id: 0 for r in rooms}
     hour_buckets: dict[int, int] = {h: 0 for h in range(8, 18)}
+    unopened_r2 = 0
+    declared_unused = 0
 
     for res in reservations:
         clipped_start = max(res.start_time, start_dt)
@@ -160,8 +173,20 @@ async def compute_occupancy_report(
         if clipped_end <= clipped_start:
             continue
         dur_hours = (clipped_end - clipped_start).total_seconds() / 3600.0
+        is_unopened_r2 = (
+            res.source == ReservationSource.R2 and res.attendance_opened is False
+        )
+        is_declared_unused = res.usage_status == ReservationUsageStatus.NON
+        if is_unopened_r2:
+            unopened_r2 += 1
+        if is_declared_unused:
+            declared_unused += 1
+        actually_occupied = not (is_unopened_r2 or is_declared_unused)
+
         if res.room_id in hours_by_room:
             hours_by_room[res.room_id] += dur_hours
+            if actually_occupied:
+                real_hours_by_room[res.room_id] += dur_hours
             counts_by_room[res.room_id] += 1
 
         local_s = clipped_start.astimezone(ALGIERS_TZ)
@@ -176,7 +201,9 @@ async def compute_occupancy_report(
     ghost_rooms: list[RoomOccupancyMetric] = []
     for r in rooms:
         booked = round(hours_by_room[r.id], 2)
+        real_h = round(real_hours_by_room[r.id], 2)
         rate = round(min(100.0, (booked / avail_hours) * 100.0), 2)
+        real_rate = round(min(100.0, (real_h / avail_hours) * 100.0), 2)
         metric = RoomOccupancyMetric(
             room_id=r.id,
             room_code=r.code,
@@ -184,8 +211,10 @@ async def compute_occupancy_report(
             space_type=r.space_type,
             status=r.status,
             booked_hours=booked,
+            real_occupied_hours=real_h,
             available_hours=avail_hours,
             occupancy_rate_pct=rate,
+            real_occupancy_rate_pct=real_rate,
             reservations_count=counts_by_room[r.id],
         )
         room_metrics.append(metric)
@@ -200,15 +229,28 @@ async def compute_occupancy_report(
         if room_metrics
         else 0.0
     )
+    avg_real_occ = (
+        round(
+            sum(m.real_occupancy_rate_pct for m in room_metrics) / len(room_metrics),
+            2,
+        )
+        if room_metrics
+        else 0.0
+    )
 
     total_booked = round(sum(m.booked_hours for m in room_metrics), 2)
+    total_real = round(sum(m.real_occupied_hours for m in room_metrics), 2)
 
     return OccupancyReportOut(
         month=month_str,
         available_hours_per_room=avail_hours,
         total_rooms=len(room_metrics),
         average_occupancy_pct=avg_occ,
+        real_occupancy_pct=avg_real_occ,
         total_booked_hours=total_booked,
+        total_real_occupied_hours=total_real,
+        unopened_r2_sessions_count=unopened_r2,
+        declared_unused_count=declared_unused,
         rooms=room_metrics,
         ghost_rooms=ghost_rooms,
         peak_hours_histogram=[
@@ -228,8 +270,10 @@ def render_occupancy_csv(report: OccupancyReportOut) -> str:
             "space_type",
             "status",
             "booked_hours",
+            "real_occupied_hours",
             "available_hours",
             "occupancy_rate_pct",
+            "real_occupancy_rate_pct",
             "reservations_count",
         ]
     )
@@ -241,8 +285,10 @@ def render_occupancy_csv(report: OccupancyReportOut) -> str:
                 item.space_type.value,
                 item.status.value,
                 item.booked_hours,
+                item.real_occupied_hours,
                 item.available_hours,
                 item.occupancy_rate_pct,
+                item.real_occupancy_rate_pct,
                 item.reservations_count,
             ]
         )
@@ -272,27 +318,29 @@ def render_occupancy_pdf(report: OccupancyReportOut) -> bytes:
         0,
         7,
         _ascii_safe(
-            f"Salles: {report.total_rooms} | Occupation moyenne: {report.average_occupancy_pct}% | Salles sous-utilisees (<20%): {len(report.ghost_rooms)}"
+            f"Salles: {report.total_rooms} | Reserve: {report.average_occupancy_pct}% ({report.total_booked_hours}h) | Reel: {report.real_occupancy_pct}% ({report.total_real_occupied_hours}h) | Sous-utilisees (<20%): {len(report.ghost_rooms)}"
         ),
         new_x="LMARGIN",
         new_y="NEXT",
     )
     pdf.ln(4)
     pdf.set_font("Helvetica", "B", 9)
-    pdf.cell(35, 7, "Code", border=1)
-    pdf.cell(55, 7, "Type", border=1)
-    pdf.cell(30, 7, "Heures", border=1)
-    pdf.cell(30, 7, "Taux (%)", border=1)
-    pdf.cell(35, 7, "Statut", border=1, new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(32, 7, "Code", border=1)
+    pdf.cell(42, 7, "Type", border=1)
+    pdf.cell(28, 7, "Reserve (h)", border=1)
+    pdf.cell(28, 7, "Reel (h)", border=1)
+    pdf.cell(28, 7, "Taux Reel", border=1)
+    pdf.cell(30, 7, "Statut", border=1, new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_font("Helvetica", "", 9)
     for item in report.rooms[:45]:
-        pdf.cell(35, 6, _ascii_safe(item.room_code), border=1)
-        pdf.cell(55, 6, _ascii_safe(item.space_type.value), border=1)
-        pdf.cell(30, 6, f"{item.booked_hours:.1f}", border=1)
-        pdf.cell(30, 6, f"{item.occupancy_rate_pct:.1f}%", border=1)
+        pdf.cell(32, 6, _ascii_safe(item.room_code), border=1)
+        pdf.cell(42, 6, _ascii_safe(item.space_type.value), border=1)
+        pdf.cell(28, 6, f"{item.booked_hours:.1f}", border=1)
+        pdf.cell(28, 6, f"{item.real_occupied_hours:.1f}", border=1)
+        pdf.cell(28, 6, f"{item.real_occupancy_rate_pct:.1f}%", border=1)
         pdf.cell(
-            35,
+            30,
             6,
             _ascii_safe(item.status.value),
             border=1,
@@ -526,6 +574,369 @@ def render_annual_state_pdf(report: AnnualStateReportOut) -> bytes:
             _ascii_safe(
                 f"[{item.urgency.upper()}] {item.reference} - {item.description[:70]} ({item.estimated_cost_dzd} DZD)"
             ),
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+    return bytes(pdf.output())
+
+
+async def render_room_sheet_pdf(db: AsyncSession, room_id: uuid.UUID) -> bytes:
+    room = (
+        await db.execute(select(Room).where(Room.id == room_id))
+    ).scalar_one_or_none()
+    if room is None:
+        raise ValueError("ROOM_NOT_FOUND")
+    building = (
+        await db.execute(
+            select(PropertyUnit).where(PropertyUnit.id == room.building_id)
+        )
+    ).scalar_one_or_none()
+    items = (
+        (
+            await db.execute(
+                select(InventoryItem)
+                .where(InventoryItem.room_id == room.id)
+                .order_by(InventoryItem.inventory_number.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(
+        0,
+        10,
+        _ascii_safe(
+            f"UBMAsys - Fiche Technique Salle (D-01) : {room.code}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(
+        0,
+        7,
+        _ascii_safe(
+            f"Salle: {room.name} | Batiment: {building.name if building else '-'} | Etage: {room.floor_level}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.cell(
+        0,
+        7,
+        _ascii_safe(
+            f"Type: {room.space_type.value} | Statut: {room.status.value} | Scope: {room.owner_scope.value}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.cell(
+        0,
+        7,
+        _ascii_safe(
+            f"Capacite nominale: {room.nominal_capacity} | Max: {room.max_capacity} | Examen (RG-07): {room.exam_capacity}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    eq_active = [k.upper() for k, v in (room.equipment or {}).items() if v]
+    pdf.cell(
+        0,
+        7,
+        _ascii_safe(
+            f"Equipements: {', '.join(eq_active) if eq_active else 'Aucun'} | QR: {room.qr_passport_token}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(
+        0,
+        8,
+        _ascii_safe(f"Inventaire R7 rattache ({len(items)} equipements)"),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.cell(38, 7, "N Inventaire", border=1)
+    pdf.cell(80, 7, "Designation", border=1)
+    pdf.cell(35, 7, "Categorie", border=1)
+    pdf.cell(35, 7, "Etat", border=1, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 9)
+    for item in items[:35]:
+        pdf.cell(38, 6, _ascii_safe(item.inventory_number), border=1)
+        pdf.cell(80, 6, _ascii_safe(item.designation[:42]), border=1)
+        pdf.cell(35, 6, _ascii_safe(item.category), border=1)
+        pdf.cell(
+            35,
+            6,
+            _ascii_safe(item.condition.value),
+            border=1,
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+    return bytes(pdf.output())
+
+
+async def render_room_plan_pdf(
+    db: AsyncSession, room_id: uuid.UUID, week_start: date
+) -> bytes:
+    room = (
+        await db.execute(select(Room).where(Room.id == room_id))
+    ).scalar_one_or_none()
+    if room is None:
+        raise ValueError("ROOM_NOT_FOUND")
+    start_dt = datetime(
+        week_start.year, week_start.month, week_start.day, 0, 0, tzinfo=ALGIERS_TZ
+    )
+    end_dt = start_dt + timedelta(days=7)
+    reservations = (
+        (
+            await db.execute(
+                select(Reservation)
+                .where(
+                    and_(
+                        Reservation.room_id == room.id,
+                        Reservation.status.in_(
+                            [
+                                ReservationStatus.CONFIRMEE,
+                                ReservationStatus.EN_ARBITRAGE,
+                            ]
+                        ),
+                        Reservation.start_time < end_dt,
+                        Reservation.end_time > start_dt,
+                    )
+                )
+                .order_by(Reservation.start_time.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(
+        0,
+        10,
+        _ascii_safe(
+            f"UBMAsys - Planning Hebdomadaire Salle (D-02) : {room.code}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(
+        0,
+        7,
+        _ascii_safe(
+            f"Semaine du {week_start.isoformat()} au {(week_start + timedelta(days=4)).isoformat()} (Dim-Jeu 07:30-18:30)"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.cell(35, 7, "Date", border=1)
+    pdf.cell(28, 7, "Horaire", border=1)
+    pdf.cell(32, 7, "Usage", border=1)
+    pdf.cell(70, 7, "Motif", border=1)
+    pdf.cell(25, 7, "Statut", border=1, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 9)
+    for res in reservations[:45]:
+        ls = res.start_time.astimezone(ALGIERS_TZ)
+        le = res.end_time.astimezone(ALGIERS_TZ)
+        pdf.cell(35, 6, ls.strftime("%Y-%m-%d (%a)"), border=1)
+        pdf.cell(28, 6, f"{ls.strftime('%H:%M')}-{le.strftime('%H:%M')}", border=1)
+        pdf.cell(32, 6, _ascii_safe(res.usage_type.value), border=1)
+        pdf.cell(70, 6, _ascii_safe(res.motif[:35]), border=1)
+        pdf.cell(
+            25,
+            6,
+            _ascii_safe(res.status.value),
+            border=1,
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+    return bytes(pdf.output())
+
+
+async def load_inventory_export_rows(
+    db: AsyncSession,
+    *,
+    building_id: Optional[uuid.UUID] = None,
+    room_id: Optional[uuid.UUID] = None,
+) -> list[tuple[InventoryItem, Room]]:
+    stmt = select(InventoryItem, Room).join(Room, InventoryItem.room_id == Room.id)
+    conditions = []
+    if building_id is not None:
+        conditions.append(Room.building_id == building_id)
+    if room_id is not None:
+        conditions.append(InventoryItem.room_id == room_id)
+    if conditions:
+        stmt = stmt.where(and_(*conditions))
+    stmt = stmt.order_by(InventoryItem.inventory_number.asc())
+    return list((await db.execute(stmt)).all())
+
+
+def render_inventory_csv(rows: list[tuple[InventoryItem, Room]]) -> str:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(
+        [
+            "inventory_number",
+            "designation",
+            "category",
+            "condition",
+            "room_code",
+            "entry_date",
+        ]
+    )
+    for item, room in rows:
+        writer.writerow(
+            [
+                item.inventory_number,
+                item.designation,
+                item.category,
+                item.condition.value,
+                room.code,
+                item.entry_date.isoformat(),
+            ]
+        )
+    return buffer.getvalue()
+
+
+def render_inventory_pdf(rows: list[tuple[InventoryItem, Room]]) -> bytes:
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(
+        0,
+        10,
+        _ascii_safe("UBMAsys - Etat d'Inventaire Physique R7 (D-03)"),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(
+        0,
+        7,
+        _ascii_safe(f"Total articles inventaire R7 : {len(rows)}"),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.cell(35, 7, "N R7", border=1)
+    pdf.cell(65, 7, "Designation", border=1)
+    pdf.cell(30, 7, "Categorie", border=1)
+    pdf.cell(28, 7, "Etat", border=1)
+    pdf.cell(30, 7, "Salle", border=1, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 9)
+    for item, room in rows[:120]:
+        pdf.cell(35, 6, _ascii_safe(item.inventory_number), border=1)
+        pdf.cell(65, 6, _ascii_safe(item.designation[:34]), border=1)
+        pdf.cell(30, 6, _ascii_safe(item.category), border=1)
+        pdf.cell(28, 6, _ascii_safe(item.condition.value), border=1)
+        pdf.cell(
+            30,
+            6,
+            _ascii_safe(room.code),
+            border=1,
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+    return bytes(pdf.output())
+
+
+async def render_attributions_pdf(db: AsyncSession, semester: str) -> bytes:
+    units = {
+        u.id: u
+        for u in (await db.execute(select(PropertyUnit))).scalars().all()
+    }
+    rooms = list(
+        (await db.execute(select(Room).order_by(Room.code.asc())))
+        .scalars()
+        .all()
+    )
+    attrs = {
+        a.room_id: a
+        for a in (
+            await db.execute(
+                select(RoomAttribution).where(
+                    RoomAttribution.semester == semester
+                )
+            )
+        )
+        .scalars()
+        .all()
+    }
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(
+        0,
+        10,
+        _ascii_safe(
+            f"UBMAsys - Tableau Officiel d'Attribution Semestrielle (D-05) : {semester}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(
+        0,
+        7,
+        _ascii_safe(
+            f"Universite Badji Mokhtar Annaba | Salles: {len(rooms)} | Attributions: {len(attrs)}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.cell(30, 7, "Salle", border=1)
+    pdf.cell(28, 7, "Bloc", border=1)
+    pdf.cell(22, 7, "Cap.", border=1)
+    pdf.cell(75, 7, "Departement / Partage", border=1)
+    pdf.cell(33, 7, "Statut", border=1, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 9)
+    for room in rooms[:60]:
+        building = units.get(room.building_id)
+        attr = attrs.get(room.id)
+        if attr and attr.department_id:
+            dept = units.get(attr.department_id)
+            dept_label = dept.name if dept else str(attr.department_id)
+        elif attr and attr.shared_slots:
+            dept_label = f"Partage ({len(attr.shared_slots)} creneaux)"
+        else:
+            dept_label = "Pool Faculte / Non attribue"
+        status_label = attr.status.value if attr else "non_attribuee"
+        pdf.cell(30, 6, _ascii_safe(room.code), border=1)
+        pdf.cell(
+            28,
+            6,
+            _ascii_safe(building.code if building else "-"),
+            border=1,
+        )
+        pdf.cell(22, 6, str(room.nominal_capacity), border=1)
+        pdf.cell(75, 6, _ascii_safe(dept_label[:40]), border=1)
+        pdf.cell(
+            33,
+            6,
+            _ascii_safe(status_label),
+            border=1,
             new_x="LMARGIN",
             new_y="NEXT",
         )

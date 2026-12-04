@@ -19,8 +19,10 @@ from app.models.base import Base
 from app.models.enums import (
     ReservationUsageType,
     UserRole,
+    UserSubRole,
     reservation_usage_type_enum,
     user_role_enum,
+    user_sub_role_enum,
 )
 
 
@@ -36,7 +38,21 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[UserRole] = mapped_column(user_role_enum, nullable=False)
+    sub_role: Mapped[Optional[UserSubRole]] = mapped_column(
+        user_sub_role_enum,
+        nullable=True,
+    )
     unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("property_units.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    department_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("property_units.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    faculty_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("property_units.id", ondelete="SET NULL"),
         nullable=True,
@@ -63,6 +79,7 @@ class User(Base):
 
     unit: Mapped[Optional["PropertyUnit"]] = relationship(
         "PropertyUnit",
+        foreign_keys=[unit_id],
         back_populates="users",
     )
     responsible_rooms: Mapped[list["Room"]] = relationship(
@@ -89,7 +106,12 @@ class User(Base):
         back_populates="user",
     )
 
-    __table_args__ = (Index("idx_users_unit_id", "unit_id"),)
+    __table_args__ = (
+        Index("idx_users_unit_id", "unit_id"),
+        Index("idx_users_department_id", "department_id"),
+        Index("idx_users_faculty_id", "faculty_id"),
+        Index("idx_users_role_sub_role", "role", "sub_role"),
+    )
 
 
 class PriorityRule(Base):

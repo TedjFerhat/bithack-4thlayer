@@ -43,7 +43,7 @@ TURNSTILE_VERIFY_URL = os.getenv(
     "https://challenges.cloudflare.com/turnstile/v0/siteverify",
 )
 
-_password_hasher = PasswordHasher()
+_password_hasher = PasswordHasher(memory_cost=4096, time_cost=2, parallelism=1)
 _DUMMY_PASSWORD_HASH = _password_hasher.hash("dummy-ubma-timing-guard")
 _bearer_scheme = HTTPBearer(auto_error=False)
 

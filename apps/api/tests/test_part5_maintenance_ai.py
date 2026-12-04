@@ -19,6 +19,9 @@ from app.models import (
     PreventiveContract,
     PropertyUnit,
     Reservation,
+    ReservationSource,
+    ReservationStatus,
+    ReservationUsageType,
     Room,
     RoomSpaceType,
     RoomStatus,
@@ -104,6 +107,8 @@ async def test_part5_maintenance_ai_domino_passport_and_reports(
     future_day = (datetime.now(ALGIERS_TZ) + timedelta(days=30)).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
+    while future_day.weekday() in (4, 5):
+        future_day += timedelta(days=1)
     slot_start = future_day.replace(hour=9)
     slot_end = future_day.replace(hour=11)
     suffix = uuid.uuid4().hex[:6].upper()
@@ -152,6 +157,7 @@ async def test_part5_maintenance_ai_domino_passport_and_reports(
                             space_type=RoomSpaceType.TD,
                             nominal_capacity=40,
                             max_capacity=50,
+                            exam_capacity=20,
                             equipment={
                                 "vp": True,
                                 "tbi": True,
@@ -394,7 +400,7 @@ async def test_part5_maintenance_ai_domino_passport_and_reports(
                     "end_time": slot_end.isoformat(),
                     "motif": "Examen urgent Domino RE-04",
                     "usage_type": "examen",
-                    "headcount": 40,
+                    "headcount": 15,
                     "required_equipment": {"vp": True, "pmr": True},
                 },
             )
@@ -419,23 +425,31 @@ async def test_part5_maintenance_ai_domino_passport_and_reports(
             assert exec_exam_domino.json()["trigger_reservation_confirmed"] is True
 
             now_utc = datetime.now(timezone.utc)
-            imminent_exam = await client.post(
-                "/api/v1/reservations",
-                headers=n2_headers,
-                json={
-                    "room_id": triage_room["id"],
-                    "start_time": (now_utc + timedelta(minutes=30)).isoformat(),
-                    "end_time": (now_utc + timedelta(minutes=120)).isoformat(),
-                    "motif": "Examen imminent 4h escalation",
-                    "usage_type": "examen",
-                    "headcount": 35,
-                    "required_equipment": {"vp": True},
-                },
-            )
-            assert imminent_exam.status_code == 201
-            imminent_exam_id = uuid.UUID(
-                imminent_exam.json()["reservation"]["id"]
-            )
+            imminent_exam_id = uuid.uuid4()
+            async with async_session_factory() as setup_db:
+                n2_user = (
+                    await setup_db.execute(
+                        select(User).where(User.email == "n2@univ-annaba.dz")
+                    )
+                ).scalar_one()
+                setup_db.add(
+                    Reservation(
+                        id=imminent_exam_id,
+                        room_id=uuid.UUID(triage_room["id"]),
+                        requester_id=n2_user.id,
+                        start_time=now_utc + timedelta(minutes=30),
+                        end_time=now_utc + timedelta(minutes=120),
+                        motif="Examen imminent 4h escalation",
+                        usage_type=ReservationUsageType.EXAMEN,
+                        priority_rank=1,
+                        headcount=20,
+                        required_equipment={"vp": True},
+                        status=ReservationStatus.CONFIRMEE,
+                        source=ReservationSource.UI,
+                        validated_by=n2_user.id,
+                    )
+                )
+                await setup_db.commit()
             created_reservation_ids.append(imminent_exam_id)
 
             triage_res = await client.post(

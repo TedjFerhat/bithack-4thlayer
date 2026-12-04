@@ -1,34 +1,48 @@
+import hashlib
 import hmac
+import json
 import os
 import uuid
-from datetime import date, datetime, time
-from typing import Literal, Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Literal, Optional
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.redis_client import get_redis_client
 from app.core.security import decode_jwt_token, write_audit_log
 from app.db import get_db
 from app.models import (
+    AttributionStatus,
+    MaintenanceStatus,
+    MaintenanceTicket,
+    PropertyUnit,
     Reservation,
     ReservationSource,
     ReservationStatus,
     ReservationUsageType,
     Room,
+    RoomAttribution,
     RoomSpaceType,
     RoomStatus,
     User,
     UserRole,
 )
-from app.services.alternatives import normalize_equipment_filter
+from app.services.alternatives import AlternativeSlotOut, normalize_equipment_filter
 from app.services.booking_core import (
     RecurringReservationOutcome,
     ReservationCreateOutcome,
+    ReservationOut,
     create_recurring_series_core,
     create_reservation_core,
+)
+from app.services.clock import to_algiers
+from app.services.rules_v2 import (
+    get_holiday_for_date,
+    validate_rg05_opening_hours,
 )
 
 router = APIRouter(
@@ -67,9 +81,60 @@ class InteropConflictSummary(BaseModel):
 class InteropRoomAvailability(BaseModel):
     room_id: uuid.UUID
     room_code: str
-    availability: Literal["libre", "occupe", "maintenance"]
+    availability: Literal["libre", "occupee", "maintenance", "fermee", "jour_ferie"]
+    rule_code: Optional[str] = None
     max_capacity: int
     conflicts: list[InteropConflictSummary]
+
+
+class AccessibleRoomOut(BaseModel):
+    room_id: uuid.UUID
+    room_code: str
+    room_name: str
+    space_type: RoomSpaceType
+    nominal_capacity: int
+    max_capacity: int
+    exam_capacity: int
+    access_mode: Literal["exclusive", "shared"]
+    shared_slots: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class InteropSeriesRequest(BaseModel):
+    room_id: uuid.UUID
+    department_id: Optional[uuid.UUID] = None
+    semester: Optional[str] = Field(default=None, pattern=r"^\d{4}-S[12]$")
+    motif: str = Field(min_length=2, max_length=1000)
+    usage_type: ReservationUsageType = ReservationUsageType.COURS_REGULIER
+    activity_mode: Optional[str] = Field(default=None, max_length=24)
+    headcount: int = Field(gt=0)
+    required_equipment: dict[str, bool] = Field(default_factory=dict)
+    start_date: date
+    end_date: date
+    days_of_week: list[int] = Field(min_length=1, max_length=7)
+    start_clock: time
+    end_clock: time
+    tz_offset_minutes: int = 60
+
+
+class SkippedHolidayOut(BaseModel):
+    date: date
+    label: str
+    rule_code: str = "RG-04"
+
+
+class SeriesConflictOut(BaseModel):
+    start_time: datetime
+    end_time: datetime
+    reason: str
+    alternatives: list[AlternativeSlotOut] = Field(default_factory=list)
+
+
+class InteropSeriesResponse(BaseModel):
+    series_id: uuid.UUID
+    idempotent_replay: bool = False
+    created: list[ReservationOut]
+    skipped_holidays: list[SkippedHolidayOut]
+    conflicts: list[SeriesConflictOut]
 
 
 class InteropAvailabilityResponse(BaseModel):
@@ -226,6 +291,68 @@ async def get_interop_principal(
     )
 
 
+@router.get("/accessible-rooms", response_model=list[AccessibleRoomOut])
+async def get_accessible_rooms_for_department(
+    department_id: uuid.UUID = Query(...),
+    semester: str = Query(default="2026-S1", pattern=r"^\d{4}-S[12]$"),
+    principal_pair: tuple[InteropPrincipal, User] = Depends(
+        get_interop_principal
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> list[AccessibleRoomOut]:
+    rows = (
+        await db.execute(
+            select(RoomAttribution, Room)
+            .join(Room, RoomAttribution.room_id == Room.id)
+            .where(
+                and_(
+                    RoomAttribution.semester == semester,
+                    RoomAttribution.status == AttributionStatus.PUBLIEE,
+                )
+            )
+            .order_by(Room.code.asc())
+        )
+    ).all()
+    dept_str = str(department_id)
+    results: list[AccessibleRoomOut] = []
+    for attr, room in rows:
+        if attr.department_id == department_id:
+            results.append(
+                AccessibleRoomOut(
+                    room_id=room.id,
+                    room_code=room.code,
+                    room_name=room.name,
+                    space_type=room.space_type,
+                    nominal_capacity=room.nominal_capacity,
+                    max_capacity=room.max_capacity,
+                    exam_capacity=room.exam_capacity,
+                    access_mode="exclusive",
+                    shared_slots=[],
+                )
+            )
+        else:
+            matching_slots = [
+                slot
+                for slot in (attr.shared_slots or [])
+                if slot.get("department_id") == dept_str
+            ]
+            if matching_slots:
+                results.append(
+                    AccessibleRoomOut(
+                        room_id=room.id,
+                        room_code=room.code,
+                        room_name=room.name,
+                        space_type=room.space_type,
+                        nominal_capacity=room.nominal_capacity,
+                        max_capacity=room.max_capacity,
+                        exam_capacity=room.exam_capacity,
+                        access_mode="shared",
+                        shared_slots=matching_slots,
+                    )
+                )
+    return results
+
+
 @router.post("/availability", response_model=InteropAvailabilityResponse)
 async def check_interop_availability(
     body: InteropAvailabilityRequest,
@@ -299,13 +426,56 @@ async def check_interop_availability(
                 )
             )
 
+    buildings = {
+        b.id: b
+        for b in (await db.execute(select(PropertyUnit))).scalars().all()
+    }
+    blocking_room_ids = set(
+        (
+            await db.execute(
+                select(MaintenanceTicket.room_id).where(
+                    and_(
+                        MaintenanceTicket.is_blocking.is_(True),
+                        MaintenanceTicket.status.notin_(
+                            [MaintenanceStatus.RESOLU, MaintenanceStatus.CLOTURE]
+                        ),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    local_date = to_algiers(body.start_time).date()
+    holiday = await get_holiday_for_date(db, local_date)
+
     out_rooms: list[InteropRoomAvailability] = []
     for room in rooms:
         room_conflicts = conflicts_by_room.get(room.id, [])
-        if room.status == RoomStatus.MAINTENANCE:
-            state: Literal["libre", "occupe", "maintenance"] = "maintenance"
+        building = buildings.get(room.building_id)
+        rg05_err = (
+            await validate_rg05_opening_hours(
+                db,
+                building=building,
+                start_time=body.start_time,
+                end_time=body.end_time,
+            )
+            if building is not None
+            else None
+        )
+        rule_code: Optional[str] = None
+        if holiday is not None:
+            state: Literal["libre", "occupee", "maintenance", "fermee", "jour_ferie"] = "jour_ferie"
+            rule_code = "RG-04"
+        elif rg05_err is not None:
+            state = "fermee"
+            rule_code = "RG-05"
+        elif room.status == RoomStatus.MAINTENANCE or room.id in blocking_room_ids:
+            state = "maintenance"
+            rule_code = "RG-06"
         elif room_conflicts:
-            state = "occupe"
+            state = "occupee"
+            rule_code = "RG-07"
         else:
             state = "libre"
         out_rooms.append(
@@ -313,6 +483,7 @@ async def check_interop_availability(
                 room_id=room.id,
                 room_code=room.code,
                 availability=state,
+                rule_code=rule_code,
                 max_capacity=room.max_capacity,
                 conflicts=room_conflicts,
             )
@@ -447,3 +618,171 @@ async def import_r2_recurring_schedule(
         total_conflicts=total_conflicts,
         series=series_results,
     )
+
+
+@router.post(
+    "/series",
+    response_model=InteropSeriesResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_interop_series(
+    body: InteropSeriesRequest,
+    idempotency_key: Optional[str] = Header(
+        default=None, alias="Idempotency-Key", max_length=128
+    ),
+    principal_pair: tuple[InteropPrincipal, User] = Depends(
+        get_interop_principal
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    if not idempotency_key or not idempotency_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "IDEMPOTENCY_KEY_REQUIRED",
+                "message": "Le header Idempotency-Key est obligatoire.",
+            },
+        )
+    if body.end_date < body.start_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "INVALID_DATE_RANGE",
+                "message": "end_date doit être postérieur ou égal à start_date.",
+            },
+        )
+    if body.end_clock <= body.start_clock:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "INVALID_CLOCK_WINDOW",
+                "message": "end_clock doit être postérieur à start_clock.",
+            },
+        )
+
+    idem_clean = idempotency_key.strip()
+    payload_hash = hashlib.sha256(
+        body.model_dump_json().encode("utf-8")
+    ).hexdigest()
+    redis_client = get_redis_client()
+    cache_key = f"r13:idem:series:{idem_clean}"
+    try:
+        cached_raw = await redis_client.get(cache_key)
+    except Exception:
+        cached_raw = None
+
+    if cached_raw is not None:
+        cached_obj = json.loads(cached_raw)
+        if cached_obj.get("payload_hash") != payload_hash:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "IDEMPOTENCY_PAYLOAD_MISMATCH",
+                    "message": "Clé d'idempotence déjà utilisée avec un payload différent.",
+                },
+            )
+        replay_resp = dict(cached_obj["response"])
+        replay_resp["idempotent_replay"] = True
+        return JSONResponse(status_code=status.HTTP_200_OK, content=replay_resp)
+
+    principal, actor = principal_pair
+    effective_source = principal.source or ReservationSource.R2
+    tz_info = timezone(timedelta(minutes=body.tz_offset_minutes))
+    allowed_days = set(body.days_of_week)
+
+    series_id = uuid.uuid4()
+    created: list[ReservationOut] = []
+    skipped_holidays: list[SkippedHolidayOut] = []
+    conflicts: list[SeriesConflictOut] = []
+
+    cursor = body.start_date
+    count = 0
+    while cursor <= body.end_date and count < 100:
+        if cursor.weekday() in allowed_days:
+            count += 1
+            holiday = await get_holiday_for_date(db, cursor)
+            if holiday is not None:
+                skipped_holidays.append(
+                    SkippedHolidayOut(
+                        date=cursor,
+                        label=holiday.label,
+                        rule_code="RG-04",
+                    )
+                )
+                cursor += timedelta(days=1)
+                continue
+
+            occ_start = datetime.combine(cursor, body.start_clock, tzinfo=tz_info)
+            occ_end = datetime.combine(cursor, body.end_clock, tzinfo=tz_info)
+            try:
+                _, outcome = await create_reservation_core(
+                    db,
+                    actor=actor,
+                    room_id=body.room_id,
+                    start_time=occ_start,
+                    end_time=occ_end,
+                    motif=body.motif,
+                    usage_type=body.usage_type,
+                    headcount=body.headcount,
+                    required_equipment=body.required_equipment,
+                    source=effective_source,
+                    series_id=series_id,
+                    bypass_rbac=True,
+                    activity_mode=body.activity_mode,
+                )
+                created.append(outcome.reservation)
+            except HTTPException as exc:
+                if exc.status_code == status.HTTP_409_CONFLICT and isinstance(
+                    exc.detail, dict
+                ):
+                    raw_alts = exc.detail.get("alternatives", [])
+                    parsed_alts = [
+                        AlternativeSlotOut.model_validate(item)
+                        for item in raw_alts
+                    ]
+                    conflicts.append(
+                        SeriesConflictOut(
+                            start_time=occ_start,
+                            end_time=occ_end,
+                            reason=str(
+                                exc.detail.get("message", "Conflit de créneau")
+                            ),
+                            alternatives=parsed_alts,
+                        )
+                    )
+                else:
+                    raise
+        cursor += timedelta(days=1)
+
+    await write_audit_log(
+        db,
+        actor_id=actor.id,
+        action="interop.series_created",
+        entity_type="reservation_series",
+        entity_id=series_id,
+        payload={
+            "created_count": len(created),
+            "skipped_holidays_count": len(skipped_holidays),
+            "conflicts_count": len(conflicts),
+        },
+    )
+    await db.commit()
+
+    response_obj = InteropSeriesResponse(
+        series_id=series_id,
+        idempotent_replay=False,
+        created=created,
+        skipped_holidays=skipped_holidays,
+        conflicts=conflicts,
+    )
+    response_json = response_obj.model_dump(mode="json")
+    try:
+        await redis_client.setex(
+            cache_key,
+            86400,
+            json.dumps({"payload_hash": payload_hash, "response": response_json}),
+        )
+    except Exception:
+        pass
+
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content=response_json)

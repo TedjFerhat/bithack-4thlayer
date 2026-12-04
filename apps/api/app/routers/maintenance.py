@@ -29,16 +29,20 @@ from app.models import (
     RoomStatus,
     User,
     UserRole,
+    UserSubRole,
 )
 from app.services.alternatives import AlternativeSlotOut
+from app.services.clock import get_effective_now, increment_clock_offset_hours
 from app.services.domino_arbitrage import (
     create_domino_proposal_for_reservation,
 )
+from app.services.mailer import send_smtp_email
 from app.services.notifications import create_user_notifications
 from app.services.realtime import (
     bump_rooms_cache_version,
     publish_calendar_event,
 )
+from app.services.rules_v2 import compute_ticket_due_at
 from app.services.uploads import save_uploaded_photo
 
 router = APIRouter(
@@ -79,6 +83,11 @@ class MaintenanceTicketOut(BaseModel):
     scheduled_end: Optional[datetime] = None
     ai_triage_result: Optional[dict[str, Any]] = None
     exam_escalation_flag: bool
+    inventory_item_id: Optional[uuid.UUID] = None
+    due_at: datetime
+    escalation_level: int = 0
+    is_blocking: bool = False
+    is_recurring_alert: bool = False
     created_at: datetime
     updated_at: datetime
     timeline: list[TimelineStepOut] = Field(default_factory=list)
@@ -188,6 +197,11 @@ def _to_ticket_out(
         scheduled_end=ticket.scheduled_end,
         ai_triage_result=ticket.ai_triage_result,
         exam_escalation_flag=ticket.exam_escalation_flag,
+        inventory_item_id=ticket.inventory_item_id,
+        due_at=ticket.due_at,
+        escalation_level=ticket.escalation_level,
+        is_blocking=ticket.is_blocking,
+        is_recurring_alert=ticket.is_recurring_alert,
         created_at=ticket.created_at,
         updated_at=ticket.updated_at,
         timeline=timeline or [],
@@ -283,6 +297,8 @@ async def create_maintenance_ticket(
     photos: list[dict[str, Any]] = []
     ai_triage_result: dict[str, Any] | None = None
     exam_flag = False
+    is_blocking = False
+    raw_inventory_item_id: Any = None
     urgency = MaintenanceUrgency.MOYENNE
 
     if "multipart/form-data" in content_type:
@@ -292,6 +308,9 @@ async def create_maintenance_ticket(
         raw_urgency = str(form.get("urgency") or "moyenne").lower()
         raw_exam_flag = str(form.get("exam_escalation_flag") or "false").lower()
         exam_flag = raw_exam_flag in {"true", "1", "yes"}
+        raw_blocking = str(form.get("is_blocking") or "false").lower()
+        is_blocking = raw_blocking in {"true", "1", "yes"}
+        raw_inventory_item_id = form.get("inventory_item_id")
         raw_triage = form.get("ai_triage_result")
         if isinstance(raw_triage, str) and raw_triage.strip():
             ai_triage_result = json.loads(raw_triage)
@@ -305,6 +324,8 @@ async def create_maintenance_ticket(
         description = str(payload.get("description") or "").strip()
         raw_urgency = str(payload.get("urgency") or "moyenne").lower()
         exam_flag = bool(payload.get("exam_escalation_flag", False))
+        is_blocking = bool(payload.get("is_blocking", False))
+        raw_inventory_item_id = payload.get("inventory_item_id")
         ai_triage_result = payload.get("ai_triage_result")
         photo_url = payload.get("photo_url")
         if isinstance(photo_url, str) and photo_url.strip():
@@ -349,7 +370,7 @@ async def create_maintenance_ticket(
             detail={"code": "ROOM_NOT_FOUND", "message": "Salle introuvable."},
         )
 
-    now = datetime.now(timezone.utc)
+    now = await get_effective_now()
     upcoming_exam = (
         await db.execute(
             select(Reservation.id).where(
@@ -370,11 +391,19 @@ async def create_maintenance_ticket(
     ).scalar_one_or_none()
     if upcoming_exam is not None and (
         exam_flag
-        or urgency in (MaintenanceUrgency.HAUTE, MaintenanceUrgency.CRITIQUE)
+        or urgency in (MaintenanceUrgency.HAUTE, MaintenanceUrgency.CRITIQUE, MaintenanceUrgency.URGENT)
     ):
         exam_flag = True
         urgency = MaintenanceUrgency.CRITIQUE
 
+    inventory_item_uuid: uuid.UUID | None = None
+    if raw_inventory_item_id:
+        try:
+            inventory_item_uuid = uuid.UUID(str(raw_inventory_item_id))
+        except (ValueError, TypeError):
+            inventory_item_uuid = None
+
+    due_at = compute_ticket_due_at(urgency, now)
     ticket_number = await _next_ticket_number(db)
     ticket = MaintenanceTicket(
         ticket_number=ticket_number,
@@ -389,9 +418,88 @@ async def create_maintenance_ticket(
         r7_budget_status=R7BudgetStatus.PENDING,
         ai_triage_result=ai_triage_result,
         exam_escalation_flag=exam_flag,
+        inventory_item_id=inventory_item_uuid,
+        due_at=due_at,
+        escalation_level=0,
+        is_blocking=is_blocking,
+        is_recurring_alert=False,
     )
     db.add(ticket)
+    if is_blocking:
+        room.status = RoomStatus.MAINTENANCE
     await db.flush()
+
+    count_30d = int(
+        (
+            await db.execute(
+                select(func.count(MaintenanceTicket.id)).where(
+                    and_(
+                        MaintenanceTicket.room_id == room.id,
+                        MaintenanceTicket.created_at >= now - timedelta(days=30),
+                    )
+                )
+            )
+        ).scalar_one()
+    )
+    if count_30d >= 3:
+        ticket.is_recurring_alert = True
+        maint_managers = list(
+            (
+                await db.execute(
+                    select(User).where(
+                        and_(
+                            User.is_active.is_(True),
+                            User.role.in_([UserRole.A3, UserRole.N2]),
+                        )
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        mgr_ids = [u.id for u in maint_managers]
+        mgr_emails = [
+            u.email
+            for u in maint_managers
+            if u.role == UserRole.N2
+            or u.sub_role == UserSubRole.RESPONSABLE_MAINTENANCE
+        ]
+        alert_title = f"Panne récurrente (MA-05) — {room.code}"
+        alert_body = (
+            f"MA-05 : La salle {room.code} cumule {count_30d} pannes sur les 30 derniers jours "
+            f"(dernier ticket : {ticket.ticket_number})."
+        )
+        if mgr_ids:
+            await create_user_notifications(
+                db,
+                user_ids=mgr_ids,
+                title=alert_title,
+                body=alert_body,
+                metadata={
+                    "entity_type": "maintenance_ticket",
+                    "entity_id": str(ticket.id),
+                    "room_code": room.code,
+                    "rule_code": "MA-05",
+                    "count_30d": count_30d,
+                },
+            )
+        await write_audit_log(
+            db,
+            actor_id=current_user.id,
+            action="maintenance.recurring_alert_triggered",
+            entity_type="maintenance_ticket",
+            entity_id=ticket.id,
+            payload={
+                "room_code": room.code,
+                "count_30d": count_30d,
+                "rule_code": "MA-05",
+            },
+        )
+        await send_smtp_email(
+            mgr_emails,
+            f"[UBMAsys][MA-05 Panne Récurrente] Salle {room.code} — {count_30d} pannes / 30j",
+            alert_body,
+        )
 
     await write_audit_log(
         db,
@@ -859,6 +967,229 @@ async def check_r7_budget(
         approved=approved,
         r7_reference=r7_ref,
         reason=reason,
+    )
+
+
+class AdvanceClockRequest(BaseModel):
+    hours: int = Field(ge=0, le=720)
+
+
+class AdvanceClockResponse(BaseModel):
+    effective_now: datetime
+    total_offset_hours: int
+    escalated_level_1: list[str]
+    escalated_level_2: list[str]
+    pending_48h_reminders_sent: int
+    emails_dispatched: int
+
+
+@router.post("/advance-clock", response_model=AdvanceClockResponse)
+async def advance_simulated_clock(
+    body: AdvanceClockRequest,
+    current_user: User = Depends(
+        require_roles(UserRole.A3, UserRole.N2, UserRole.N3, UserRole.ADMIN)
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> AdvanceClockResponse:
+    total_offset = await increment_clock_offset_hours(body.hours)
+    now_eff = await get_effective_now()
+
+    a3_maint_users = list(
+        (
+            await db.execute(
+                select(User).where(
+                    and_(
+                        User.is_active.is_(True),
+                        User.role == UserRole.A3,
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    a3_maint_ids = [u.id for u in a3_maint_users]
+    a3_maint_emails = [
+        u.email
+        for u in a3_maint_users
+        if u.sub_role == UserSubRole.RESPONSABLE_MAINTENANCE
+    ] or [u.email for u in a3_maint_users]
+
+    n2_users = list(
+        (
+            await db.execute(
+                select(User).where(
+                    and_(User.is_active.is_(True), User.role == UserRole.N2)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    n2_ids = [u.id for u in n2_users]
+    n2_emails = [u.email for u in n2_users]
+
+    open_tickets = list(
+        (
+            await db.execute(
+                select(MaintenanceTicket)
+                .where(
+                    MaintenanceTicket.status.notin_(
+                        [MaintenanceStatus.RESOLU, MaintenanceStatus.CLOTURE]
+                    )
+                )
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    escalated_l1: list[str] = []
+    escalated_l2: list[str] = []
+    emails_dispatched = 0
+
+    for ticket in open_tickets:
+        sla_delta = ticket.due_at - ticket.created_at
+        if sla_delta.total_seconds() <= 0:
+            sla_delta = timedelta(hours=24)
+        l2_threshold = ticket.created_at + sla_delta * 2
+
+        if now_eff > l2_threshold and ticket.escalation_level < 2:
+            ticket.escalation_level = 2
+            escalated_l2.append(ticket.ticket_number)
+            if n2_ids:
+                await create_user_notifications(
+                    db,
+                    user_ids=n2_ids,
+                    title=f"[RG-13 Niveau 2] Ticket critique en retard {ticket.ticket_number}",
+                    body=f"Le ticket {ticket.ticket_number} dépasse 2x son délai SLA (échéance {ticket.due_at.isoformat()}).",
+                    metadata={
+                        "entity_type": "maintenance_ticket",
+                        "entity_id": str(ticket.id),
+                        "escalation_level": 2,
+                        "rule_code": "RG-13",
+                    },
+                )
+            await write_audit_log(
+                db,
+                actor_id=current_user.id,
+                action="maintenance.escalated_l2",
+                entity_type="maintenance_ticket",
+                entity_id=ticket.id,
+                payload={"ticket_number": ticket.ticket_number, "rule_code": "RG-13"},
+            )
+            emails_dispatched += await send_smtp_email(
+                n2_emails,
+                f"[UBMAsys][RG-13 Niveau 2] Escalade Direction {ticket.ticket_number}",
+                f"Le ticket {ticket.ticket_number} a dépassé 2x le délai SLA ({ticket.due_at.isoformat()}).",
+            )
+        elif now_eff > ticket.due_at and ticket.escalation_level == 0:
+            ticket.escalation_level = 1
+            escalated_l1.append(ticket.ticket_number)
+            if a3_maint_ids:
+                await create_user_notifications(
+                    db,
+                    user_ids=a3_maint_ids,
+                    title=f"[RG-13 Niveau 1] Ticket en retard {ticket.ticket_number}",
+                    body=f"Le ticket {ticket.ticket_number} a dépassé son échéance SLA ({ticket.due_at.isoformat()}).",
+                    metadata={
+                        "entity_type": "maintenance_ticket",
+                        "entity_id": str(ticket.id),
+                        "escalation_level": 1,
+                        "rule_code": "RG-13",
+                    },
+                )
+            await write_audit_log(
+                db,
+                actor_id=current_user.id,
+                action="maintenance.escalated_l1",
+                entity_type="maintenance_ticket",
+                entity_id=ticket.id,
+                payload={"ticket_number": ticket.ticket_number, "rule_code": "RG-13"},
+            )
+            emails_dispatched += await send_smtp_email(
+                a3_maint_emails,
+                f"[UBMAsys][RG-13 Niveau 1] Ticket en retard {ticket.ticket_number}",
+                f"Le ticket {ticket.ticket_number} a dépassé son échéance SLA ({ticket.due_at.isoformat()}).",
+            )
+
+    pending_48h = list(
+        (
+            await db.execute(
+                select(Reservation)
+                .where(
+                    and_(
+                        Reservation.status == ReservationStatus.DEMANDEE,
+                        Reservation.reminder_48h_sent.is_(False),
+                        Reservation.created_at <= now_eff - timedelta(hours=48),
+                    )
+                )
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    approver_users = list(
+        (
+            await db.execute(
+                select(User).where(
+                    and_(
+                        User.is_active.is_(True),
+                        User.role.in_([UserRole.A3, UserRole.N2]),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    approver_ids = [u.id for u in approver_users]
+    approver_emails = [
+        u.email
+        for u in approver_users
+        if u.role == UserRole.N2 or u.sub_role == UserSubRole.GESTIONNAIRE_SALLES
+    ] or n2_emails
+
+    reminders_sent = 0
+    for res in pending_48h:
+        res.reminder_48h_sent = True
+        reminders_sent += 1
+        if approver_ids:
+            await create_user_notifications(
+                db,
+                user_ids=approver_ids,
+                title="Rappel 48h — Demande de réservation en attente",
+                body=f"La demande {res.id} ({res.motif}) attend validation depuis plus de 48h.",
+                metadata={
+                    "entity_type": "reservation",
+                    "entity_id": str(res.id),
+                    "rule_code": "RG-10",
+                },
+            )
+        await write_audit_log(
+            db,
+            actor_id=current_user.id,
+            action="reservation.pending_48h_reminded",
+            entity_type="reservation",
+            entity_id=res.id,
+            payload={"rule_code": "RG-10"},
+        )
+        emails_dispatched += await send_smtp_email(
+            approver_emails,
+            "[UBMAsys][RG-10] Rappel 48h — Demande en attente de validation",
+            f"La demande {res.id} ({res.motif}) est en attente depuis plus de 48h.",
+        )
+
+    await db.commit()
+    return AdvanceClockResponse(
+        effective_now=now_eff,
+        total_offset_hours=total_offset,
+        escalated_level_1=escalated_l1,
+        escalated_level_2=escalated_l2,
+        pending_48h_reminders_sent=reminders_sent,
+        emails_dispatched=emails_dispatched,
     )
 
 

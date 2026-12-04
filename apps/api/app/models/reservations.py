@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -22,11 +23,13 @@ from app.models.enums import (
     ArbitrageTriggerType,
     ReservationSource,
     ReservationStatus,
+    ReservationUsageStatus,
     ReservationUsageType,
     arbitrage_status_enum,
     arbitrage_trigger_type_enum,
     reservation_source_enum,
     reservation_status_enum,
+    reservation_usage_status_enum,
     reservation_usage_type_enum,
 )
 
@@ -83,6 +86,29 @@ class Reservation(Base):
         reservation_source_enum,
         nullable=False,
         server_default=text("'UI'"),
+    )
+    attendance_opened: Mapped[Optional[bool]] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+    usage_status: Mapped[ReservationUsageStatus] = mapped_column(
+        reservation_usage_status_enum,
+        nullable=False,
+        server_default=text("'inconnu'"),
+    )
+    activity_mode: Mapped[Optional[str]] = mapped_column(
+        String(24),
+        nullable=True,
+    )
+    override_calendar: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )
+    reminder_48h_sent: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
     )
     idempotency_key: Mapped[Optional[str]] = mapped_column(
         String(128),
@@ -197,6 +223,13 @@ class Reservation(Base):
             "priority_rank",
             "created_at",
             postgresql_where=text("status IN ('demandee', 'en_arbitrage')"),
+        ),
+        Index(
+            "idx_reservations_usage_reporting",
+            "status",
+            "usage_status",
+            "attendance_opened",
+            "start_time",
         ),
     )
 

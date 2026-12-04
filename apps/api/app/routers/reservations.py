@@ -6,12 +6,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, require_roles, write_audit_log
 from app.db import get_db
 from app.models import (
     Reservation,
     ReservationSource,
     ReservationStatus,
+    ReservationUsageStatus,
     ReservationUsageType,
     Room,
     RoomStatus,
@@ -43,6 +44,9 @@ class ReservationCreateRequest(BaseModel):
     usage_type: ReservationUsageType
     headcount: int = Field(gt=0)
     required_equipment: dict[str, bool] = Field(default_factory=dict)
+    activity_mode: Optional[str] = Field(default=None, max_length=24)
+    override_calendar: bool = False
+    override_advance_window: bool = False
 
 
 class ReservationDecisionRequest(BaseModel):
@@ -59,12 +63,23 @@ class RecurringReservationRequest(BaseModel):
     usage_type: ReservationUsageType
     headcount: int = Field(gt=0)
     required_equipment: dict[str, bool] = Field(default_factory=dict)
+    activity_mode: Optional[str] = Field(default=None, max_length=24)
+    override_calendar: bool = False
+    override_advance_window: bool = False
     start_date: date
     end_date: date
     days_of_week: list[int] = Field(min_length=1, max_length=7)
     start_clock: time
     end_clock: time
     tz_offset_minutes: int = 60
+    activity_mode: Optional[str] = Field(default=None, max_length=24)
+    override_calendar: bool = False
+    override_advance_window: bool = False
+
+
+class DeclareUsageRequest(BaseModel):
+    usage_status: Literal["oui", "non"]
+    attendance_opened: Optional[bool] = None
 
 
 class QrRoomSummary(BaseModel):
@@ -113,6 +128,9 @@ async def create_reservation(
         required_equipment=body.required_equipment,
         source=ReservationSource.UI,
         idempotency_key=idempotency_key,
+        activity_mode=body.activity_mode,
+        override_calendar=body.override_calendar,
+        override_advance_window=body.override_advance_window,
     )
     return JSONResponse(
         status_code=http_status,
@@ -308,4 +326,60 @@ async def create_recurring_reservations(
         end_clock=body.end_clock,
         tz_offset_minutes=body.tz_offset_minutes,
         source=ReservationSource.UI,
+        activity_mode=body.activity_mode,
+        override_calendar=body.override_calendar,
+        override_advance_window=body.override_advance_window,
     )
+
+
+@router.patch("/{reservation_id}/declare-usage", response_model=ReservationOut)
+async def declare_reservation_usage(
+    reservation_id: uuid.UUID,
+    body: DeclareUsageRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ReservationOut:
+    row = (
+        await db.execute(
+            select(Reservation)
+            .where(Reservation.id == reservation_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "RESERVATION_NOT_FOUND",
+                "message": "Réservation introuvable.",
+            },
+        )
+    if (
+        row.requester_id != current_user.id
+        and current_user.role not in APPROVER_ROLES
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "FORBIDDEN_USAGE_DECLARATION",
+                "message": "Seul le demandeur ou la gouvernance peut déclarer l'occupation réelle.",
+            },
+        )
+    row.usage_status = ReservationUsageStatus(body.usage_status)
+    if body.attendance_opened is not None:
+        row.attendance_opened = body.attendance_opened
+    await write_audit_log(
+        db,
+        actor_id=current_user.id,
+        action="reservation.usage_declared",
+        entity_type="reservation",
+        entity_id=row.id,
+        payload={
+            "usage_status": row.usage_status.value,
+            "attendance_opened": row.attendance_opened,
+            "rule_code": "RG-11",
+        },
+    )
+    await db.commit()
+    await db.refresh(row)
+    return to_reservation_out(row)
