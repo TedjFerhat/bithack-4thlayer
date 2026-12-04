@@ -1,7 +1,7 @@
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.redis_client import get_redis_client
@@ -17,6 +17,7 @@ from app.core.security import (
     get_mfa_principal,
     hash_password,
     normalize_ubma_email,
+    normalize_totp_code,
     render_qr_png_base64,
     require_roles,
     verify_dummy_password,
@@ -44,8 +45,20 @@ class LoginRequest(BaseModel):
     turnstile_token: str = Field(min_length=1, max_length=2048)
 
 
+MFA_VERIFY_MAX_FAILURES_PER_WINDOW = 20
+MFA_VERIFY_FAILURE_WINDOW_SECONDS = 60
+
+
 class MfaVerifyRequest(BaseModel):
-    code: str = Field(pattern=r"^\d{6}$")
+    code: str = Field(min_length=6, max_length=16)
+
+    @field_validator("code")
+    @classmethod
+    def _normalize_code(cls, value: str) -> str:
+        normalized = normalize_totp_code(value)
+        if len(normalized) != 6 or not normalized.isdigit():
+            raise ValueError("Le code TOTP doit contenir exactement 6 chiffres.")
+        return normalized
 
 
 class UserProfile(BaseModel):
@@ -297,20 +310,22 @@ async def setup_mfa(
             },
         )
 
-    secret = generate_totp_secret()
+    reused_pending_secret = bool(user.totp_secret)
+    secret = user.totp_secret if user.totp_secret else generate_totp_secret()
     otpauth_uri = build_totp_provisioning_uri(secret, user.email)
     qr_png_base64 = render_qr_png_base64(otpauth_uri)
 
-    user.totp_secret = secret
-    await write_audit_log(
-        db,
-        actor_id=user.id,
-        action="auth.mfa_setup",
-        entity_type="user",
-        entity_id=user.id,
-        payload={"role": user.role.value},
-    )
-    await db.commit()
+    if not reused_pending_secret:
+        user.totp_secret = secret
+        await write_audit_log(
+            db,
+            actor_id=user.id,
+            action="auth.mfa_setup",
+            entity_type="user",
+            entity_id=user.id,
+            payload={"role": user.role.value},
+        )
+        await db.commit()
 
     return MfaSetupResponse(
         secret=secret,
@@ -337,19 +352,22 @@ async def verify_mfa(
     redis_client = get_redis_client()
     fail_key = f"auth:mfa_fail:{user.id}"
     fail_count_raw = await redis_client.get(fail_key)
-    if fail_count_raw is not None and int(fail_count_raw) >= 5:
+    if (
+        fail_count_raw is not None
+        and int(fail_count_raw) >= MFA_VERIFY_MAX_FAILURES_PER_WINDOW
+    ):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail={
                 "code": "MFA_RATE_LIMITED",
-                "message": "Trop de tentatives TOTP échouées. Réessayez plus tard.",
+                "message": "Trop de tentatives TOTP échouées. Réessayez dans une minute.",
             },
         )
 
     if not verify_totp_code(user.totp_secret, body.code):
         failures = await redis_client.incr(fail_key)
         if failures == 1:
-            await redis_client.expire(fail_key, 300)
+            await redis_client.expire(fail_key, MFA_VERIFY_FAILURE_WINDOW_SECONDS)
         await write_audit_log(
             db,
             actor_id=user.id,

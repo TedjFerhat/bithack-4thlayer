@@ -200,8 +200,20 @@ def render_qr_png_base64(otpauth_uri: str) -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+TOTP_CLOCK_DRIFT_WINDOW = 2
+
+
+def normalize_totp_code(raw_code: str) -> str:
+    return "".join(ch for ch in raw_code if ch not in " -\t")
+
+
 def verify_totp_code(secret: str, code: str) -> bool:
-    return bool(pyotp.TOTP(secret).verify(code, valid_window=1))
+    normalized = normalize_totp_code(code)
+    if len(normalized) != 6 or not normalized.isdigit():
+        return False
+    return bool(
+        pyotp.TOTP(secret).verify(normalized, valid_window=TOTP_CLOCK_DRIFT_WINDOW)
+    )
 
 
 async def write_audit_log(

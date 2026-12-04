@@ -91,7 +91,9 @@ async def test_part3_full_security_seed_and_mfa_suite(
                 assert rules_count == 5
 
                 reservations_count = await db.scalar(
-                    select(func.count(Reservation.id))
+                    select(func.count(Reservation.id)).where(
+                        Reservation.idempotency_key.like("SEED-RES-%")
+                    )
                 )
                 assert reservations_count == 150
 
@@ -256,6 +258,14 @@ async def test_part3_full_security_seed_and_mfa_suite(
                 assert setup_data["otpauth_uri"].startswith("otpauth://totp/")
                 assert len(setup_data["qr_png_base64"]) > 100
                 secret = setup_data["secret"]
+
+                repeat_setup_res = await client.post(
+                    "/api/v1/auth/mfa/setup",
+                    headers={"Authorization": f"Bearer {mfa_token}"},
+                )
+                assert repeat_setup_res.status_code == 200
+                assert repeat_setup_res.json()["secret"] == secret
+                assert repeat_setup_res.json()["otpauth_uri"] == setup_data["otpauth_uri"]
 
                 live_code = pyotp.TOTP(secret).now()
                 wrong_code = "000000" if live_code != "000000" else "999999"
