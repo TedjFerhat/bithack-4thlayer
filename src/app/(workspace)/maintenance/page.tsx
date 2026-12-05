@@ -71,6 +71,10 @@ function MaintenanceInner() {
     (user?.role === "A3" && user?.sub_role === "agent_maintenance");
 
   const [tickets, setTickets] = useState<MaintenanceTicketOut[]>([]);
+  const [archivedTickets, setArchivedTickets] = useState<
+    MaintenanceTicketOut[]
+  >([]);
+  const [viewTab, setViewTab] = useState<"active" | "archive">("active");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [urgencyFilter, setUrgencyFilter] = useState("");
@@ -113,8 +117,9 @@ function MaintenanceInner() {
   }, [cachedRooms]);
 
   const filteredTickets = useMemo(() => {
+    const base = viewTab === "archive" ? archivedTickets : tickets;
     const q = searchQuery.trim().toLowerCase();
-    return tickets.filter((tk) => {
+    return base.filter((tk) => {
       if (statusFilter && tk.status !== statusFilter) return false;
       if (urgencyFilter && tk.urgency !== urgencyFilter) return false;
       if (!q) return true;
@@ -131,12 +136,25 @@ function MaintenanceInner() {
         formatMaintenanceStatus(tk.status, locale).toLowerCase().includes(q)
       );
     });
-  }, [tickets, searchQuery, statusFilter, urgencyFilter, roomCodeMap, locale]);
+  }, [
+    viewTab,
+    tickets,
+    archivedTickets,
+    searchQuery,
+    statusFilter,
+    urgencyFilter,
+    roomCodeMap,
+    locale,
+  ]);
 
   const loadTickets = useCallback(async () => {
     try {
-      const list = await listMaintenanceTicketsApi();
-      setTickets(list);
+      const [activeList, archiveList] = await Promise.all([
+        listMaintenanceTicketsApi("active"),
+        listMaintenanceTicketsApi("archive"),
+      ]);
+      setTickets(activeList);
+      setArchivedTickets(archiveList);
     } catch {
       return;
     }
@@ -305,11 +323,20 @@ function MaintenanceInner() {
         progress_pct: progressStatus === "en_cours" ? progressPct : 100,
         final_cost: finalCost.trim() || undefined,
       });
-      await Promise.all([
-        openDetail(selectedTicket.id),
-        loadTickets(),
-        refreshWorkspaceRooms(),
-      ]);
+      if (progressStatus === "cloture") {
+        setTickets((prev) => prev.filter((t) => t.id !== selectedTicket.id));
+        setSelectedTicket(null);
+        setReceiptMsg(
+          "Ticket clôturé, salle libérée et archivé dans le journal",
+        );
+        await Promise.all([loadTickets(), refreshWorkspaceRooms()]);
+      } else {
+        await Promise.all([
+          openDetail(selectedTicket.id),
+          loadTickets(),
+          refreshWorkspaceRooms(),
+        ]);
+      }
     } finally {
       setActionBusy(false);
     }
@@ -375,6 +402,37 @@ function MaintenanceInner() {
           </div>
         </section>
       ) : null}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setViewTab("active");
+            setStatusFilter("");
+          }}
+          className={`lg-chip min-h-[38px] rounded-xl px-4 text-xs font-semibold ${
+            viewTab === "active"
+              ? "border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
+              : "text-[var(--text-secondary)]"
+          }`}
+        >
+          Liste des pannes ({tickets.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setViewTab("archive");
+            setStatusFilter("");
+          }}
+          className={`lg-chip min-h-[38px] rounded-xl px-4 text-xs font-semibold ${
+            viewTab === "archive"
+              ? "border-[var(--ubma-blue)] bg-[var(--ubma-blue-soft)] text-[var(--ubma-blue)]"
+              : "text-[var(--text-secondary)]"
+          }`}
+        >
+          Journal des clôtures (Historique) ({archivedTickets.length})
+        </button>
+      </div>
 
       <section className="lg-panel flex flex-wrap items-center gap-3 rounded-2xl p-3.5">
         <div className="relative min-w-[240px] flex-1">

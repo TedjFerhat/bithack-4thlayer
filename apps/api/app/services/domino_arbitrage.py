@@ -52,6 +52,14 @@ class ArbitrageProposalDetailOut(BaseModel):
     proposed_end: datetime
     same_building: bool
     ai_reasoning: str
+    priority_motif: Optional[str] = None
+    priority_usage_type: Optional[ReservationUsageType] = None
+    priority_headcount: Optional[int] = None
+    original_bloc_name: Optional[str] = None
+    proposed_bloc_name: Optional[str] = None
+    proposed_room_equipment: dict[str, bool] = {}
+    displaced_requester_role: Optional[str] = None
+    priority_requester_role: Optional[str] = None
 
 
 class ArbitrageExecuteResponse(BaseModel):

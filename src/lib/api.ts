@@ -186,6 +186,13 @@ export interface ReservationOut {
   validated_by?: string | null;
   created_at: string;
   updated_at: string;
+  can_validate?: boolean;
+  room_code?: string | null;
+  room_name?: string | null;
+  bloc_name?: string | null;
+  room_capacity?: number | null;
+  room_exam_capacity?: number | null;
+  requester_role?: string | null;
 }
 
 export interface ReservationCreateOutcome {
@@ -264,6 +271,14 @@ export interface ArbitrageProposalDetailOut {
   proposed_end: string;
   same_building: boolean;
   ai_reasoning: string;
+  priority_motif?: string | null;
+  priority_usage_type?: ReservationUsageType | null;
+  priority_headcount?: number | null;
+  original_bloc_name?: string | null;
+  proposed_bloc_name?: string | null;
+  proposed_room_equipment?: Record<string, boolean>;
+  displaced_requester_role?: string | null;
+  priority_requester_role?: string | null;
 }
 
 export interface ArbitrageExecuteResponse {
@@ -332,6 +347,7 @@ export interface CopilotResponse {
 export class ApiError extends Error {
   status: number;
   code: string;
+  ruleCode: string | null;
   alternatives: AlternativeSlotOut[];
   rawDetail: unknown;
 
@@ -341,10 +357,12 @@ export class ApiError extends Error {
     message: string,
     alternatives: AlternativeSlotOut[] = [],
     rawDetail: unknown = null,
+    ruleCode: string | null = null,
   ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.ruleCode = ruleCode;
     this.alternatives = alternatives;
     this.rawDetail = rawDetail;
   }
@@ -376,6 +394,12 @@ function parseApiError(status: number, body: unknown): ApiError {
       : record;
   const code =
     typeof detail.code === "string" ? detail.code : `HTTP_${status}`;
+  const ruleCode =
+    typeof detail.rule_code === "string"
+      ? detail.rule_code
+      : code.startsWith("RG")
+        ? code.replace(/^(RG)(\d{2}).*/, "$1-$2")
+        : null;
   const message =
     typeof detail.message === "string"
       ? detail.message
@@ -385,7 +409,7 @@ function parseApiError(status: number, body: unknown): ApiError {
   const alternatives = Array.isArray(detail.alternatives)
     ? (detail.alternatives as AlternativeSlotOut[])
     : [];
-  return new ApiError(status, code, message, alternatives, body);
+  return new ApiError(status, code, message, alternatives, body, ruleCode);
 }
 
 export async function apiRequest<T>(
@@ -976,8 +1000,12 @@ export async function createMaintenanceTicketApi(formData: FormData) {
   };
 }
 
-export async function listMaintenanceTicketsApi() {
-  const res = await apiRequest<MaintenanceTicketOut[]>("/maintenance/tickets");
+export async function listMaintenanceTicketsApi(
+  view: "active" | "archive" | "all" = "active",
+) {
+  const res = await apiRequest<MaintenanceTicketOut[]>(
+    `/maintenance/tickets?view=${view}`,
+  );
   return res.data;
 }
 
@@ -1087,6 +1115,55 @@ export async function interopReserveApi(
     body: payload,
     idempotencyKey,
   });
+}
+
+export interface ReportsAnalyticsResponse {
+  month: string;
+  reserved_occupancy_pct: number;
+  real_occupancy_pct: number;
+  no_show_gap_pct: number;
+  r2_unopened_count: number;
+  total_booked_hours: number;
+  sla_compliance_pct: number;
+  cumulative_maintenance_cost_dzd: number;
+  blocs: Array<{
+    code: string;
+    name: string;
+    rooms_count: number;
+    normal_seats: number;
+    exam_seats: number;
+    open_tickets: number;
+    reserved_occupancy_pct: number;
+    real_occupancy_pct: number;
+  }>;
+  space_types: Array<{ key: string; count: number; hours: number }>;
+  usage_types: Array<{ key: string; count: number; hours: number }>;
+  peak_hours: Array<{ hour: string; confirmed_slots: number }>;
+  top_rooms: Array<{
+    room_id: string;
+    code: string;
+    name: string;
+    space_type: RoomSpaceType;
+    occupancy_pct: number;
+    real_occupancy_pct: number;
+    booked_hours: number;
+  }>;
+  bottom_rooms: Array<{
+    room_id: string;
+    code: string;
+    name: string;
+    space_type: RoomSpaceType;
+    occupancy_pct: number;
+    real_occupancy_pct: number;
+    booked_hours: number;
+  }>;
+}
+
+export async function getReportsAnalyticsApi(month: string) {
+  const res = await apiRequest<ReportsAnalyticsResponse>(
+    `/reports/analytics?month=${encodeURIComponent(month)}`,
+  );
+  return res.data;
 }
 
 export async function getOccupancyReportApi(month: string) {

@@ -13,6 +13,8 @@ from app.models import (
     AcademicCalendar,
     AcademicEventType,
     ArbitrageProposal,
+    ArbitrageStatus,
+    ArbitrageTriggerType,
     AttributionStatus,
     AuditLog,
     InventoryCondition,
@@ -1040,6 +1042,165 @@ async def _seed_maintenance_tickets(
     return len(tickets_spec)
 
 
+async def _seed_arbitrage_conflicts(
+    session: AsyncSession,
+    rooms_by_code: dict[str, Room],
+    users_by_email: dict[str, User],
+) -> int:
+    target_day = datetime.now(ALGIERS_TZ).date() + timedelta(days=18)
+    while target_day.weekday() in (4, 5):
+        target_day += timedelta(days=1)
+
+    a2_1 = users_by_email["a2_1@univ-annaba.dz"]
+    a2_2 = users_by_email["a2_2@univ-annaba.dz"]
+    n1_info = users_by_email["n1_info@univ-annaba.dz"]
+    n1_elec = users_by_email["n1_elec@univ-annaba.dz"]
+    n2 = users_by_email["n2@univ-annaba.dz"]
+
+    amphi1 = rooms_by_code["Amphi 01"]
+    amphi2 = rooms_by_code["Amphi 02"]
+    h04 = rooms_by_code["H04"]
+    h05 = rooms_by_code["H05"]
+    k05 = rooms_by_code["K05"]
+    k04 = rooms_by_code["K04"]
+
+    c1_s = datetime.combine(target_day, time(8, 0), tzinfo=ALGIERS_TZ)
+    c1_e = datetime.combine(target_day, time(10, 0), tzinfo=ALGIERS_TZ)
+    disp_1 = Reservation(
+        room_id=amphi1.id,
+        requester_id=a2_1.id,
+        start_time=c1_s,
+        end_time=c1_e,
+        motif="Réunion — Coordination pédagogique S3",
+        usage_type=ReservationUsageType.REUNION,
+        priority_rank=5,
+        headcount=70,
+        required_equipment={"vp": True},
+        status=ReservationStatus.CONFIRMEE,
+        source=ReservationSource.UI,
+        validated_by=n2.id,
+    )
+    prio_1 = Reservation(
+        room_id=amphi1.id,
+        requester_id=n1_info.id,
+        start_time=c1_s,
+        end_time=c1_e,
+        motif="Examen — Algorithmique et structure de données 3 (DD2 S3)",
+        usage_type=ReservationUsageType.EXAMEN,
+        priority_rank=2,
+        headcount=85,
+        required_equipment={"vp": True},
+        status=ReservationStatus.EN_ARBITRAGE,
+        source=ReservationSource.UI,
+    )
+
+    c2_s = datetime.combine(target_day, time(10, 0), tzinfo=ALGIERS_TZ)
+    c2_e = datetime.combine(target_day, time(12, 0), tzinfo=ALGIERS_TZ)
+    disp_2 = Reservation(
+        room_id=h04.id,
+        requester_id=a2_2.id,
+        start_time=c2_s,
+        end_time=c2_e,
+        motif="Réunion — Commission stage MIAGE L2",
+        usage_type=ReservationUsageType.REUNION,
+        priority_rank=5,
+        headcount=24,
+        required_equipment={"vp": True},
+        status=ReservationStatus.CONFIRMEE,
+        source=ReservationSource.UI,
+        validated_by=n2.id,
+    )
+    prio_2 = Reservation(
+        room_id=h04.id,
+        requester_id=n1_info.id,
+        start_time=c2_s,
+        end_time=c2_e,
+        motif="Cours — Information systems (MIAGE L2)",
+        usage_type=ReservationUsageType.COURS_REGULIER,
+        priority_rank=1,
+        headcount=32,
+        required_equipment={"vp": True},
+        status=ReservationStatus.EN_ARBITRAGE,
+        source=ReservationSource.UI,
+    )
+
+    c3_s = datetime.combine(target_day, time(14, 0), tzinfo=ALGIERS_TZ)
+    c3_e = datetime.combine(target_day, time(16, 0), tzinfo=ALGIERS_TZ)
+    disp_3 = Reservation(
+        room_id=k05.id,
+        requester_id=n1_elec.id,
+        start_time=c3_s,
+        end_time=c3_e,
+        motif="TP — Automates & Capteurs Industriels (DD2 S3)",
+        usage_type=ReservationUsageType.COURS_REGULIER,
+        priority_rank=1,
+        headcount=22,
+        required_equipment={"vp": True},
+        status=ReservationStatus.CONFIRMEE,
+        source=ReservationSource.R2,
+        attendance_opened=False,
+    )
+
+    session.add_all([disp_1, prio_1, disp_2, prio_2, disp_3])
+    await session.flush()
+
+    ticket_k05 = (
+        await session.execute(
+            select(MaintenanceTicket).where(
+                MaintenanceTicket.ticket_number == "MT-2026-0002"
+            )
+        )
+    ).scalar_one()
+
+    proposals = [
+        ArbitrageProposal(
+            trigger_type=ArbitrageTriggerType.PRIORITY_OVERRIDE,
+            trigger_ref_id=prio_1.id,
+            displaced_reservation_id=disp_1.id,
+            proposed_room_id=amphi2.id,
+            proposed_start=c1_s,
+            proposed_end=c1_e,
+            ai_reasoning=(
+                "Règle RG-08 : L'examen Algorithmique et structure de données 3 (DD2 S3, rang 2) "
+                "prime sur la réunion (rang 5) dans Amphi 01. Relocalisation automatique proposée "
+                "vers Amphi 02 (Bloc J, 250 places, vidéoprojecteur disponible sur le même créneau)."
+            ),
+            status=ArbitrageStatus.PENDING,
+        ),
+        ArbitrageProposal(
+            trigger_type=ArbitrageTriggerType.PRIORITY_OVERRIDE,
+            trigger_ref_id=prio_2.id,
+            displaced_reservation_id=disp_2.id,
+            proposed_room_id=h05.id,
+            proposed_start=c2_s,
+            proposed_end=c2_e,
+            ai_reasoning=(
+                "Règle RG-08 : Le cours régulier Information systems (MIAGE L2, rang 1) "
+                "prime sur la réunion (rang 5) en H04. Relocalisation automatique proposée "
+                "vers H05 (Bloc H, 52 places, même bâtiment, vidéoprojecteur et TBI disponibles)."
+            ),
+            status=ArbitrageStatus.PENDING,
+        ),
+        ArbitrageProposal(
+            trigger_type=ArbitrageTriggerType.MAINTENANCE_BLOCK,
+            trigger_ref_id=ticket_k05.id,
+            displaced_reservation_id=disp_3.id,
+            proposed_room_id=k04.id,
+            proposed_start=c3_s,
+            proposed_end=c3_e,
+            ai_reasoning=(
+                "Règle RG-14 : Panne critique bloquante (MT-2026-0002) sur K05. "
+                "Relocalisation automatique de la séance TP vers K04 (Bloc K, 28 places, "
+                "même bâtiment, équipements TP compatibles sur le même créneau)."
+            ),
+            status=ArbitrageStatus.PENDING,
+        ),
+    ]
+    session.add_all(proposals)
+    await session.flush()
+    return len(proposals)
+
+
 async def seed_database() -> None:
     async with async_session_factory() as session:
         await _reset_operational_data(session)
@@ -1054,6 +1215,7 @@ async def seed_database() -> None:
         await _seed_inventory_items(session, rooms_by_code, users_by_email)
         await _seed_reservations(session, rooms_by_code, users_by_email)
         await _seed_maintenance_tickets(session, rooms_by_code, users_by_email)
+        await _seed_arbitrage_conflicts(session, rooms_by_code, users_by_email)
         await session.commit()
 
         faculties_count = await session.scalar(
@@ -1093,13 +1255,19 @@ async def seed_database() -> None:
         tickets_count = await session.scalar(
             select(func.count(MaintenanceTicket.id))
         )
+        arbitrage_count = await session.scalar(
+            select(func.count(ArbitrageProposal.id)).where(
+                ArbitrageProposal.status == ArbitrageStatus.PENDING
+            )
+        )
         print(
             f"faculties={faculties_count}, departments={depts_count}, "
             f"rooms={rooms_count}, rectorat_rooms={rectorat_rooms_count}, "
             f"rooms_in_maintenance={maint_rooms_count}, users={users_count}, "
             f"attributions={attrs_count}, academic_calendar={cal_count}, "
             f"inventory_items={inv_count}, reservations={reservations_count}, "
-            f"r2_unopened={r2_unopened_count}, maintenance_tickets={tickets_count}"
+            f"r2_unopened={r2_unopened_count}, maintenance_tickets={tickets_count}, "
+            f"active_arbitrage_conflicts={arbitrage_count}"
         )
 
     try:

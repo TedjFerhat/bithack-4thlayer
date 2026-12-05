@@ -27,7 +27,7 @@ const MESSAGES = {
     navInventory: "Inventaire R7",
     navNavigate: "Navigation AR",
     navInterop: "API R2/R6",
-    navReports: "Éditions",
+    navReports: "Rapports",
     navCampus: "App Mobile",
     addRoom: "+ Ajouter une salle",
     editRoom: "Modifier la salle",

@@ -9,16 +9,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_current_user, require_roles, write_audit_log
 from app.db import get_db
 from app.models import (
+    AttributionStatus,
+    PropertyUnit,
     Reservation,
     ReservationSource,
     ReservationStatus,
     ReservationUsageStatus,
     ReservationUsageType,
     Room,
+    RoomAttribution,
+    RoomOwnerScope,
     RoomStatus,
     User,
     UserRole,
 )
+from app.services.rules_v2 import _semester_for_date, to_algiers
 from app.services.booking_core import (
     RecurringReservationOutcome,
     ReservationCreateOutcome,
@@ -150,6 +155,46 @@ async def create_reservation(
     )
 
 
+def _can_user_validate_room(
+    *,
+    actor: User,
+    room: Room | None,
+    attr: RoomAttribution | None,
+) -> bool:
+    if room is None:
+        return False
+    if actor.role == UserRole.ADMIN:
+        return True
+    if actor.role == UserRole.A3 and actor.sub_role in {
+        "responsable_maintenance",
+        "agent_maintenance",
+    }:
+        return False
+    if room.owner_scope == RoomOwnerScope.RECTORAT:
+        return actor.role == UserRole.N3
+    if actor.role == UserRole.N2:
+        return True
+    if attr is not None:
+        if attr.department_id is not None:
+            return (
+                actor.role == UserRole.N1
+                and actor.department_id == attr.department_id
+            )
+        if attr.shared_slots:
+            dept_str = str(actor.department_id) if actor.department_id else ""
+            return actor.role == UserRole.N1 and any(
+                s.get("department_id") == dept_str for s in attr.shared_slots
+            )
+        return (
+            actor.role == UserRole.A3
+            and actor.sub_role == "gestionnaire_salles"
+        )
+    return (
+        actor.role == UserRole.A3
+        and actor.sub_role == "gestionnaire_salles"
+    )
+
+
 @router.get("", response_model=list[ReservationOut])
 async def list_reservations(
     room_id: Optional[uuid.UUID] = None,
@@ -167,7 +212,11 @@ async def list_reservations(
     db: AsyncSession = Depends(get_db),
 ) -> list[ReservationOut]:
     conditions = []
-    if current_user.role not in APPROVER_ROLES:
+    if current_user.role not in APPROVER_ROLES or (
+        current_user.role == UserRole.A3
+        and current_user.sub_role
+        in {"responsable_maintenance", "agent_maintenance"}
+    ):
         conditions.append(Reservation.requester_id == current_user.id)
     if room_id is not None:
         conditions.append(Reservation.room_id == room_id)
@@ -197,7 +246,84 @@ async def list_reservations(
         .scalars()
         .all()
     )
-    return [to_reservation_out(row) for row in rows]
+    if not rows:
+        return []
+
+    room_ids = {r.room_id for r in rows}
+    requester_ids = {r.requester_id for r in rows}
+
+    rooms_list = (
+        (await db.execute(select(Room).where(Room.id.in_(room_ids))))
+        .scalars()
+        .all()
+    )
+    rooms_by_id = {rm.id: rm for rm in rooms_list}
+
+    building_ids = {
+        rm.building_id for rm in rooms_list if rm.building_id is not None
+    }
+    units_by_id: dict[uuid.UUID, PropertyUnit] = {}
+    if building_ids:
+        units = (
+            (
+                await db.execute(
+                    select(PropertyUnit).where(PropertyUnit.id.in_(building_ids))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        units_by_id = {u.id: u for u in units}
+
+    users_list = (
+        (await db.execute(select(User).where(User.id.in_(requester_ids))))
+        .scalars()
+        .all()
+    )
+    users_by_id = {u.id: u for u in users_list}
+
+    attrs_list = (
+        (
+            await db.execute(
+                select(RoomAttribution).where(
+                    and_(
+                        RoomAttribution.room_id.in_(room_ids),
+                        RoomAttribution.status == AttributionStatus.PUBLIEE,
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    attrs_by_room_sem = {(a.room_id, a.semester): a for a in attrs_list}
+
+    results: list[ReservationOut] = []
+    for row in rows:
+        rm = rooms_by_id.get(row.room_id)
+        bloc_name = (
+            units_by_id[rm.building_id].name
+            if rm is not None
+            and rm.building_id is not None
+            and rm.building_id in units_by_id
+            else None
+        )
+        sem = _semester_for_date(to_algiers(row.start_time).date())
+        attr = attrs_by_room_sem.get((row.room_id, sem))
+        can_val = _can_user_validate_room(
+            actor=current_user, room=rm, attr=attr
+        )
+        req_user = users_by_id.get(row.requester_id)
+        results.append(
+            to_reservation_out(
+                row,
+                can_validate=can_val,
+                room=rm,
+                bloc_name=bloc_name,
+                requester_role=req_user.role.value if req_user else None,
+            )
+        )
+    return results
 
 
 @router.get("/verify-qr/{qr_access_token}", response_model=QrVerifyResponse)

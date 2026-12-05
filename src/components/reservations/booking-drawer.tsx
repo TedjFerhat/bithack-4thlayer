@@ -7,9 +7,11 @@ import {
   ArrowRight,
   CalendarClock,
   CheckCircle2,
+  Info,
   QrCode,
   Repeat,
   ShieldAlert,
+  Wrench,
   X,
 } from "lucide-react";
 import { QrCodeModal } from "@/components/qr/qr-code-modal";
@@ -26,7 +28,7 @@ import {
   type RoomOut,
 } from "@/lib/api";
 import { isGovernanceRole, useAuth } from "@/lib/auth";
-import { formatUsageType } from "@/lib/formatters";
+import { formatSpaceType, formatUsageType } from "@/lib/formatters";
 import { useI18n } from "@/lib/i18n";
 
 export interface BookingPrefill {
@@ -60,16 +62,27 @@ const USAGE_OPTIONS: ReservationUsageType[] = [
   "usage_libre",
 ];
 
+function nextValidAcademicDateStr(): string {
+  const candidate = new Date(Date.now() + 36 * 3600_000);
+  for (let i = 0; i < 7; i += 1) {
+    const day = candidate.getDay();
+    if (day !== 5 && day !== 6) {
+      return candidate.toISOString().slice(0, 10);
+    }
+    candidate.setDate(candidate.getDate() + 1);
+  }
+  return candidate.toISOString().slice(0, 10);
+}
+
 function toLocalDateInput(iso?: string): string {
   if (iso && iso.length >= 10) return iso.slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86400_000);
-  return tomorrow.toISOString().slice(0, 10);
+  return nextValidAcademicDateStr();
 }
 
 function addDaysToDateStr(baseDateStr: string, days: number): string {
   const parsed = new Date(`${baseDateStr}T12:00:00Z`);
   if (Number.isNaN(parsed.getTime())) {
-    return toLocalDateInput();
+    return nextValidAcademicDateStr();
   }
   parsed.setUTCDate(parsed.getUTCDate() + days);
   return parsed.toISOString().slice(0, 10);
@@ -81,18 +94,44 @@ function pythonWeekdayFromDateStr(dateStr: string): number {
   return (parsed.getUTCDay() + 6) % 7;
 }
 
+function isWeekendFriSat(dateStr: string): boolean {
+  if (!dateStr) return false;
+  const parsed = new Date(`${dateStr}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return false;
+  const day = parsed.getUTCDay();
+  return day === 5 || day === 6;
+}
+
 function toLocalTimeInput(iso?: string, fallback = "08:00"): string {
   if (!iso) return fallback;
   const match = iso.match(/T(\d{2}:\d{2})/);
   return match ? match[1] : fallback;
 }
 
-function normalizeClockSeconds(clock: string, fallback = "08:30"): string {
+function normalizeClockSeconds(clock: string, fallback = "08:00"): string {
   const trimmed = clock.trim() || fallback;
   const parts = trimmed.split(":");
   const hh = (parts[0] ?? "08").padStart(2, "0");
   const mm = (parts[1] ?? "00").padStart(2, "0");
   return `${hh}:${mm}:00`;
+}
+
+function inferBlocFromCode(code: string): string {
+  if (code.startsWith("H") || code === "Amphi 01") return "Bloc H";
+  if (code.startsWith("J") || code === "Amphi 02") return "Bloc J";
+  if (code.startsWith("K")) return "Bloc K";
+  if (code.startsWith("RECT")) return "Rectorat";
+  return "Campus";
+}
+
+function formatFrenchShortDate(dateStr: string): string {
+  const parsed = new Date(`${dateStr}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  return new Intl.DateTimeFormat("fr-FR", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+  }).format(parsed);
 }
 
 export function BookingDrawer({
@@ -107,8 +146,8 @@ export function BookingDrawer({
 
   const [roomId, setRoomId] = useState("");
   const [dateStr, setDateStr] = useState("");
-  const [startClock, setStartClock] = useState("08:30");
-  const [endClock, setEndClock] = useState("10:30");
+  const [startClock, setStartClock] = useState("08:00");
+  const [endClock, setEndClock] = useState("10:00");
   const [usageType, setUsageType] = useState<ReservationUsageType>("reunion");
   const [headcount, setHeadcount] = useState(20);
   const [motif, setMotif] = useState("");
@@ -119,7 +158,12 @@ export function BookingDrawer({
 
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<{
+    ruleCode: string | null;
+    code: string;
+    message: string;
+  } | null>(null);
+  const [altAppliedHint, setAltAppliedHint] = useState<string | null>(null);
   const [alternatives, setAlternatives] = useState<AlternativeSlotOut[]>([]);
   const [outcome, setOutcome] = useState<ReservationCreateOutcome | null>(null);
   const [recurringOutcome, setRecurringOutcome] =
@@ -130,16 +174,14 @@ export function BookingDrawer({
     if (!open) return;
     queueMicrotask(() => {
       const initialDate = toLocalDateInput(prefill?.startTime);
-      const defaultRoom = prefill?.roomId || rooms[0]?.id || "";
+      const firstAvailable =
+        rooms.find((r) => r.status === "disponible")?.id ?? rooms[0]?.id ?? "";
+      const defaultRoom = prefill?.roomId || firstAvailable;
       setRoomId(defaultRoom);
       setDateStr(initialDate);
-      setStartClock(toLocalTimeInput(prefill?.startTime, "08:30"));
-      setEndClock(toLocalTimeInput(prefill?.endTime, "10:30"));
-      setUsageType(
-        user?.role === "A1"
-          ? "usage_libre"
-          : prefill?.usageType || "reunion",
-      );
+      setStartClock(toLocalTimeInput(prefill?.startTime, "08:00"));
+      setEndClock(toLocalTimeInput(prefill?.endTime, "10:00"));
+      setUsageType(prefill?.usageType || "reunion");
       setHeadcount(prefill?.headcount || 20);
       setMotif(prefill?.motif || "");
       setEquipment(prefill?.requiredEquipment || {});
@@ -147,13 +189,14 @@ export function BookingDrawer({
       setEndDateStr(addDaysToDateStr(initialDate, 28));
       setDaysOfWeek([pythonWeekdayFromDateStr(initialDate)]);
       setIdempotencyKey(crypto.randomUUID());
-      setErrorMsg(null);
+      setRefusal(null);
+      setAltAppliedHint(null);
       setAlternatives([]);
       setOutcome(null);
       setRecurringOutcome(null);
       setQrModalOpen(false);
     });
-  }, [open, prefill, rooms, user?.role]);
+  }, [open, prefill, rooms]);
 
   const selectedRoom = useMemo(
     () => rooms.find((r) => r.id === roomId) ?? null,
@@ -166,74 +209,95 @@ export function BookingDrawer({
 
   if (!open) return null;
 
-  const maxCap = selectedRoom?.max_capacity ?? prefill?.maxCapacity ?? 0;
-  const capacityExceeded = maxCap > 0 && headcount > maxCap;
+  const isExamMode = usageType === "examen";
+  const selectedExamCap = selectedRoom
+    ? (selectedRoom.exam_capacity ??
+      Math.max(1, Math.floor(selectedRoom.max_capacity / 2)))
+    : 0;
+  const effectiveCap: number = selectedRoom
+    ? isExamMode
+      ? selectedExamCap
+      : selectedRoom.max_capacity
+    : (prefill?.maxCapacity ?? 0);
+  const capacityExceeded = effectiveCap > 0 && headcount > effectiveCap;
+  const weekendSelected = isWeekendFriSat(dateStr);
+  const maintenanceSelected = selectedRoom?.status === "maintenance";
 
-  async function submitBooking(override?: {
-    roomId: string;
-    startIso: string;
-    endIso: string;
-  }) {
-    const targetRoomId = override?.roomId ?? roomId;
-    if (!targetRoomId) {
-      setErrorMsg("Veuillez sélectionner une salle.");
+  async function submitBooking() {
+    if (!roomId) {
+      setRefusal({
+        ruleCode: null,
+        code: "ROOM_REQUIRED",
+        message: "Veuillez sélectionner une salle.",
+      });
       return;
     }
 
     const cleanedMotif = motif.trim();
     if (cleanedMotif.length < 2) {
-      setErrorMsg("Veuillez saisir un motif (au moins 2 caractères).");
+      setRefusal({
+        ruleCode: null,
+        code: "MOTIF_REQUIRED",
+        message: "Veuillez saisir un motif (au moins 2 caractères).",
+      });
       return;
     }
 
     if (!dateStr) {
-      setErrorMsg("Veuillez sélectionner une date de début.");
+      setRefusal({
+        ruleCode: null,
+        code: "DATE_REQUIRED",
+        message: "Veuillez sélectionner une date de début.",
+      });
       return;
     }
 
-    const normStartClock = normalizeClockSeconds(startClock, "08:30");
-    const normEndClock = normalizeClockSeconds(endClock, "10:30");
-    if (normEndClock <= normStartClock && !override) {
-      setErrorMsg("L'heure de fin doit être postérieure à l'heure de début.");
+    const normStartClock = normalizeClockSeconds(startClock, "08:00");
+    const normEndClock = normalizeClockSeconds(endClock, "10:00");
+    if (normEndClock <= normStartClock) {
+      setRefusal({
+        ruleCode: null,
+        code: "INVALID_TIME_WINDOW",
+        message: "L'heure de fin doit être postérieure à l'heure de début.",
+      });
       return;
     }
 
-    if (capacityExceeded && !override) {
-      setErrorMsg(
-        `Effectif (${headcount}) supérieur à la capacité maximale (${maxCap}).`,
-      );
-      return;
-    }
-
-    if (isRecurring && !override) {
+    if (isRecurring) {
       if (!endDateStr || endDateStr < dateStr) {
-        setErrorMsg(
-          "La date de fin de récurrence doit être postérieure ou égale à la date de début.",
-        );
+        setRefusal({
+          ruleCode: null,
+          code: "INVALID_RECURRING_END",
+          message:
+            "La date de fin de récurrence doit être postérieure ou égale à la date de début.",
+        });
         return;
       }
       if (daysOfWeek.length === 0) {
-        setErrorMsg("Veuillez sélectionner au moins un jour de récurrence.");
+        setRefusal({
+          ruleCode: null,
+          code: "DAYS_REQUIRED",
+          message: "Veuillez sélectionner au moins un jour de récurrence.",
+        });
         return;
       }
     }
 
-    const startIso =
-      override?.startIso ?? `${dateStr}T${normStartClock}+01:00`;
-    const endIso =
-      override?.endIso ?? `${dateStr}T${normEndClock}+01:00`;
+    const startIso = `${dateStr}T${normStartClock}+01:00`;
+    const endIso = `${dateStr}T${normEndClock}+01:00`;
 
     setSubmitting(true);
-    setErrorMsg(null);
+    setRefusal(null);
+    setAltAppliedHint(null);
     setAlternatives([]);
     setOutcome(null);
     setRecurringOutcome(null);
 
     try {
-      if (isRecurring && !override) {
+      if (isRecurring) {
         const res = await createRecurringReservationApi(
           {
-            room_id: targetRoomId,
+            room_id: roomId,
             motif: cleanedMotif,
             usage_type: usageType,
             headcount,
@@ -252,7 +316,7 @@ export function BookingDrawer({
       } else {
         const res = await createReservationApi(
           {
-            room_id: targetRoomId,
+            room_id: roomId,
             start_time: startIso,
             end_time: endIso,
             motif: cleanedMotif,
@@ -267,12 +331,20 @@ export function BookingDrawer({
       }
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(err.code ? `[${err.code}] ${err.message}` : err.message);
+        setRefusal({
+          ruleCode: err.ruleCode,
+          code: err.code,
+          message: err.message,
+        });
         if (err.status === 409 && err.alternatives.length > 0) {
           setAlternatives(err.alternatives);
         }
       } else {
-        setErrorMsg("Erreur lors de la réservation.");
+        setRefusal({
+          ruleCode: null,
+          code: "UNKNOWN_ERROR",
+          message: "Erreur lors de la réservation.",
+        });
       }
     } finally {
       setSubmitting(false);
@@ -284,17 +356,17 @@ export function BookingDrawer({
     void submitBooking();
   }
 
-  function handleSelectAlternative(alt: AlternativeSlotOut) {
+  function handleApplyAlternative(alt: AlternativeSlotOut) {
     setRoomId(alt.room_id);
     setDateStr(alt.proposed_start.slice(0, 10));
     setStartClock(toLocalTimeInput(alt.proposed_start, startClock));
     setEndClock(toLocalTimeInput(alt.proposed_end, endClock));
-    setIdempotencyKey(crypto.randomUUID());
-    void submitBooking({
-      roomId: alt.room_id,
-      startIso: alt.proposed_start,
-      endIso: alt.proposed_end,
-    });
+    setRefusal(null);
+    setAlternatives([]);
+    setAltAppliedHint(
+      `Alternative appliquée : ${alt.room_code} le ${formatFrenchShortDate(alt.proposed_start.slice(0, 10))} (${toLocalTimeInput(alt.proposed_start)}–${toLocalTimeInput(alt.proposed_end)}). Cliquez sur « ${t("bookingSubmit")} » pour confirmer.`,
+    );
+    rotateKey();
   }
 
   return (
@@ -305,7 +377,7 @@ export function BookingDrawer({
         aria-modal="true"
         aria-labelledby="booking-drawer-title"
       >
-        <div className="lg-modal flex h-full w-full max-w-lg flex-col overflow-hidden border-s border-[var(--glass-border-specular)]">
+        <div className="lg-modal flex h-full w-full max-w-xl flex-col overflow-hidden border-s border-[var(--glass-border-specular)]">
           <div className="flex items-center justify-between border-b border-[var(--glass-border-subtle)] px-5 py-4">
             <div className="flex items-center gap-2.5">
               <CalendarClock className="h-5 w-5 text-[var(--ubma-emerald)]" />
@@ -326,21 +398,59 @@ export function BookingDrawer({
             </button>
           </div>
 
-          <div className="flex-1 space-y-5 overflow-y-auto p-5">
+          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--glass-border-subtle)] bg-slate-100/80 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRecurring(false);
+                  rotateKey();
+                }}
+                className={`min-h-[38px] rounded-xl px-3 text-xs font-semibold transition ${
+                  !isRecurring
+                    ? "bg-white text-[var(--ubma-emerald)] shadow-sm"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Réservation ponctuelle
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRecurring(true);
+                  if (dateStr) {
+                    if (!endDateStr || endDateStr <= dateStr) {
+                      setEndDateStr(addDaysToDateStr(dateStr, 28));
+                    }
+                    if (daysOfWeek.length === 0) {
+                      setDaysOfWeek([pythonWeekdayFromDateStr(dateStr)]);
+                    }
+                  }
+                  rotateKey();
+                }}
+                className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+                  isRecurring
+                    ? "bg-white text-[var(--ubma-blue)] shadow-sm"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Repeat className="h-3.5 w-3.5" />
+                Série récurrente
+              </button>
+            </div>
+
             {outcome ? (
               outcome.arbitrage_required ? (
                 <div className="space-y-3 rounded-2xl border border-[var(--ubma-gold)] bg-[var(--ubma-gold-soft)] p-4">
                   <div className="flex items-center gap-2 text-[var(--ubma-gold)]">
                     <ShieldAlert className="h-5 w-5" />
-                    <h3 className="text-sm font-semibold">
-                      {t("bookingArbitrageTitle")}
+                    <h3 className="text-sm font-bold">
+                      Arbitrage déclenché (RG-08)
                     </h3>
                   </div>
-                  <ol className="space-y-1.5 text-xs text-[var(--text-primary)]">
-                    <li>{t("bookingArbitrageStep1")}</li>
-                    <li>{t("bookingArbitrageStep2")}</li>
-                    <li>{t("bookingArbitrageStep3")}</li>
-                  </ol>
+                  <p className="text-xs text-[var(--text-primary)]">
+                    Votre demande prioritaire est en attente d&apos;arbitrage et le demandeur initialement positionné sur ce créneau a été notifié.
+                  </p>
                   {isGovernanceRole(user?.role) ? (
                     <Link
                       href="/arbitrage"
@@ -361,17 +471,19 @@ export function BookingDrawer({
                         {t("bookingSuccessTitle")}
                       </h3>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setQrModalOpen(true)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[var(--ubma-emerald-strong)] px-3 text-xs font-semibold text-white"
-                    >
-                      <QrCode className="h-3.5 w-3.5" />
-                      <span>{t("bookingQrPass")}</span>
-                    </button>
+                    {outcome.reservation.status === "confirmee" ? (
+                      <button
+                        type="button"
+                        onClick={() => setQrModalOpen(true)}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[var(--ubma-emerald-strong)] px-3 text-xs font-semibold text-white"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        <span>{t("bookingQrPass")}</span>
+                      </button>
+                    ) : null}
                   </div>
-                  <p className="truncate font-mono text-xs text-[var(--text-secondary)]">
-                    {outcome.reservation.qr_access_token}
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Statut : <strong className="font-mono">{outcome.reservation.status}</strong>
                   </p>
                 </div>
               )
@@ -380,7 +492,7 @@ export function BookingDrawer({
             {recurringOutcome ? (
               <div className="space-y-2 rounded-2xl border border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] p-4 text-xs text-[var(--text-primary)]">
                 <p className="font-semibold text-[var(--ubma-emerald)]">
-                  W3 Série créée : {recurringOutcome.booked.length} créneau(x) réservé(s)
+                  Série créée : {recurringOutcome.booked.length} créneau(x) réservé(s)
                 </p>
                 <p>
                   Arbitrages : {recurringOutcome.arbitrage.length} · Conflits :{" "}
@@ -389,49 +501,31 @@ export function BookingDrawer({
               </div>
             ) : null}
 
-            {errorMsg ? (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-2xl bg-[var(--ubma-crimson-soft)] p-3.5 text-xs font-medium text-[var(--ubma-crimson)]"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{errorMsg}</span>
+            {altAppliedHint ? (
+              <div className="flex items-start gap-2 rounded-2xl border border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] p-3.5 text-xs font-medium text-[var(--ubma-emerald)]">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{altAppliedHint}</span>
               </div>
             ) : null}
 
-            {alternatives.length > 0 ? (
-              <div className="space-y-2.5 rounded-2xl border border-[var(--ubma-gold)] bg-[var(--ubma-gold-soft)] p-4">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--ubma-gold)]">
-                  {t("bookingConflictTitle")} ({alternatives.length})
-                </h3>
-                <div className="space-y-2">
-                  {alternatives.map((alt, idx) => (
-                    <div
-                      key={`${alt.room_id}-${alt.proposed_start}-${idx}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
-                    >
-                      <div>
-                        <p className="font-mono text-xs font-bold text-[var(--text-primary)]">
-                          {alt.room_code} · {alt.max_capacity} {t("capacityLabel")}
-                        </p>
-                        <p className="tabular-nums text-[11px] text-[var(--text-secondary)]">
-                          {alt.proposed_start.slice(0, 10)}{" "}
-                          {toLocalTimeInput(alt.proposed_start)}–
-                          {toLocalTimeInput(alt.proposed_end)} ·{" "}
-                          {alt.same_building ? t("sameBuilding") : t("otherBuilding")}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectAlternative(alt)}
-                        disabled={submitting}
-                        className="min-h-[36px] rounded-lg bg-[var(--ubma-emerald-strong)] px-3 text-xs font-semibold text-white"
-                      >
-                        {t("bookingChooseAlt")}
-                      </button>
-                    </div>
-                  ))}
+            {refusal ? (
+              <div
+                role="alert"
+                className="space-y-1.5 rounded-2xl border border-[var(--ubma-crimson)]/40 bg-[var(--ubma-crimson-soft)] p-3.5 text-xs text-[var(--ubma-crimson)]"
+              >
+                <div className="flex items-center gap-2 font-bold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    Demande refusée
+                    {refusal.ruleCode ? ` · ${refusal.ruleCode}` : ""}
+                  </span>
+                  {refusal.ruleCode ? (
+                    <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--ubma-crimson)]">
+                      {refusal.ruleCode}
+                    </span>
+                  ) : null}
                 </div>
+                <p className="font-medium leading-relaxed">{refusal.message}</p>
               </div>
             ) : null}
 
@@ -448,17 +542,59 @@ export function BookingDrawer({
                   }}
                   className="min-h-[44px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
                 >
-                  {rooms.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.code} — {r.name} ({r.max_capacity} {t("capacityLabel")})
-                    </option>
-                  ))}
+                  {rooms.map((r) => {
+                    const roomCap = isExamMode
+                      ? (r.exam_capacity ??
+                        Math.max(1, Math.floor(r.max_capacity / 2)))
+                      : r.max_capacity;
+                    const capLabel = isExamMode
+                      ? `Examen: ${roomCap} pl.`
+                      : `${roomCap} pl.`;
+                    const maintLabel =
+                      r.status === "maintenance"
+                        ? " [Indisponible — Maintenance]"
+                        : "";
+                    const bloc = inferBlocFromCode(r.code);
+                    return (
+                      <option key={r.id} value={r.id}>
+                        {r.code} — {r.name} · {bloc} ·{" "}
+                        {formatSpaceType(r.space_type, locale)} · {capLabel}
+                        {maintLabel}
+                      </option>
+                    );
+                  })}
                   {!selectedRoom && prefill?.roomId ? (
                     <option value={prefill.roomId}>
                       {prefill.roomCode || prefill.roomId}
                     </option>
                   ) : null}
                 </select>
+
+                {selectedRoom ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                    <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-700">
+                      {inferBlocFromCode(selectedRoom.code)} ·{" "}
+                      {formatSpaceType(selectedRoom.space_type, locale)}
+                    </span>
+                    <span
+                      className={`rounded-lg px-2 py-0.5 font-mono font-semibold ${
+                        isExamMode
+                          ? "bg-[var(--ubma-gold-soft)] text-[var(--ubma-gold)]"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {isExamMode
+                        ? `Capacité examen : ${selectedExamCap} pl. (RG-07)`
+                        : `Capacité : ${selectedRoom.max_capacity} pl.`}
+                    </span>
+                    {maintenanceSelected ? (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--ubma-crimson-soft)] px-2 py-0.5 font-semibold text-[var(--ubma-crimson)]">
+                        <Wrench className="h-3 w-3" />
+                        Indisponible — Maintenance
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -528,12 +664,11 @@ export function BookingDrawer({
                   </label>
                   <select
                     value={usageType}
-                    disabled={user?.role === "A1"}
                     onChange={(e) => {
                       setUsageType(e.target.value as ReservationUsageType);
                       rotateKey();
                     }}
-                    className="min-h-[44px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)] disabled:opacity-60"
+                    className="min-h-[44px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
                   >
                     {USAGE_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
@@ -545,7 +680,7 @@ export function BookingDrawer({
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-[var(--text-secondary)]">
                     {t("bookingHeadcount")}
-                    {maxCap > 0 ? ` (${headcount}/${maxCap})` : ""}
+                    {effectiveCap > 0 ? ` (${headcount}/${effectiveCap})` : ""}
                   </label>
                   <input
                     type="number"
@@ -558,12 +693,39 @@ export function BookingDrawer({
                     required
                     className={`tabular-nums min-h-[44px] w-full rounded-xl border bg-[var(--bg-elevated)] px-3 text-sm text-[var(--text-primary)] outline-none ${
                       capacityExceeded
-                        ? "border-[var(--ubma-crimson)]"
+                        ? "border-[var(--ubma-gold)]"
                         : "border-[var(--glass-border-subtle)] focus:border-[var(--ubma-emerald)]"
                     }`}
                   />
                 </div>
               </div>
+
+              {capacityExceeded || weekendSelected || maintenanceSelected ? (
+                <div className="space-y-1 rounded-xl border border-[var(--ubma-gold)]/50 bg-[var(--ubma-gold-soft)] px-3 py-2 text-[11px] font-medium text-[var(--ubma-gold)]">
+                  {capacityExceeded ? (
+                    <p className="flex items-center gap-1.5">
+                      <Info className="h-3.5 w-3.5 shrink-0" />
+                      Effectif ({headcount}) supérieur à la capacité{" "}
+                      {isExamMode ? "examen" : "maximale"} ({effectiveCap}) —
+                      refus RG-07 attendu côté serveur.
+                    </p>
+                  ) : null}
+                  {weekendSelected ? (
+                    <p className="flex items-center gap-1.5">
+                      <Info className="h-3.5 w-3.5 shrink-0" />
+                      Vendredi / samedi sélectionné — les bâtiments sont fermés
+                      (refus RG-05 attendu).
+                    </p>
+                  ) : null}
+                  {maintenanceSelected ? (
+                    <p className="flex items-center gap-1.5">
+                      <Info className="h-3.5 w-3.5 shrink-0" />
+                      Salle en maintenance — indisponible à la réservation
+                      (refus RG-06 / RG-14 attendu).
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-[var(--text-secondary)]">
@@ -611,86 +773,59 @@ export function BookingDrawer({
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] p-3.5">
-                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-[var(--text-primary)]">
-                  <span className="flex items-center gap-2">
-                    <Repeat className="h-4 w-4 text-[var(--ubma-blue)]" />
-                    {t("bookingRecurringToggle")}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={isRecurring}
-                    onChange={(e) => {
-                      const nextChecked = e.target.checked;
-                      setIsRecurring(nextChecked);
-                      if (nextChecked && dateStr) {
-                        if (!endDateStr || endDateStr <= dateStr) {
-                          setEndDateStr(addDaysToDateStr(dateStr, 28));
-                        }
-                        if (daysOfWeek.length === 0) {
-                          setDaysOfWeek([pythonWeekdayFromDateStr(dateStr)]);
-                        }
-                      }
-                      rotateKey();
-                    }}
-                    className="h-4 w-4 accent-[var(--ubma-emerald)]"
-                  />
-                </label>
-
-                {isRecurring ? (
-                  <div className="mt-3 space-y-3 border-t border-[var(--glass-border-subtle)] pt-3">
-                    <div className="space-y-1">
-                      <label className="block text-[11px] text-[var(--text-muted)]">
-                        {t("bookingRecurringEnd")}
-                      </label>
-                      <input
-                        type="date"
-                        min={dateStr}
-                        value={endDateStr}
-                        onChange={(e) => {
-                          setEndDateStr(e.target.value);
-                          rotateKey();
-                        }}
-                        className="tabular-nums min-h-[40px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-transparent px-3 text-xs text-[var(--text-primary)]"
-                      />
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        { label: "L", val: 0 },
-                        { label: "Ma", val: 1 },
-                        { label: "Me", val: 2 },
-                        { label: "J", val: 3 },
-                        { label: "V", val: 4 },
-                        { label: "S", val: 5 },
-                        { label: "D", val: 6 },
-                      ].map((day) => {
-                        const active = daysOfWeek.includes(day.val);
-                        return (
-                          <button
-                            key={day.val}
-                            type="button"
-                            onClick={() => {
-                              setDaysOfWeek((prev) =>
-                                active
-                                  ? prev.filter((d) => d !== day.val)
-                                  : [...prev, day.val],
-                              );
-                              rotateKey();
-                            }}
-                            className={`h-8 w-8 rounded-lg border font-mono text-xs font-semibold ${
-                              active
-                                ? "border-[var(--ubma-blue)] bg-[var(--ubma-blue-soft)] text-[var(--ubma-blue)]"
-                                : "border-[var(--glass-border-subtle)] text-[var(--text-muted)]"
-                            }`}
-                          >
-                            {day.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+              {isRecurring ? (
+                <div className="space-y-3 rounded-2xl border border-[var(--ubma-blue)]/30 bg-[var(--ubma-blue-soft)]/40 p-3.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                      {t("bookingRecurringEnd")}
+                    </label>
+                    <input
+                      type="date"
+                      min={dateStr}
+                      value={endDateStr}
+                      onChange={(e) => {
+                        setEndDateStr(e.target.value);
+                        rotateKey();
+                      }}
+                      className="tabular-nums min-h-[40px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-white px-3 text-xs text-[var(--text-primary)]"
+                    />
                   </div>
-                ) : null}
-              </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: "L", val: 0 },
+                      { label: "Ma", val: 1 },
+                      { label: "Me", val: 2 },
+                      { label: "J", val: 3 },
+                      { label: "V", val: 4 },
+                      { label: "S", val: 5 },
+                      { label: "D", val: 6 },
+                    ].map((day) => {
+                      const active = daysOfWeek.includes(day.val);
+                      return (
+                        <button
+                          key={day.val}
+                          type="button"
+                          onClick={() => {
+                            setDaysOfWeek((prev) =>
+                              active
+                                ? prev.filter((d) => d !== day.val)
+                                : [...prev, day.val],
+                            );
+                            rotateKey();
+                          }}
+                          className={`h-8 w-8 rounded-lg border font-mono text-xs font-semibold ${
+                            active
+                              ? "border-[var(--ubma-blue)] bg-[var(--ubma-blue-soft)] text-[var(--ubma-blue)]"
+                              : "border-[var(--glass-border-subtle)] bg-white text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {day.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
 
               <button
                 type="submit"
@@ -700,6 +835,51 @@ export function BookingDrawer({
                 {submitting ? "…" : t("bookingSubmit")}
               </button>
             </form>
+
+            {alternatives.length > 0 ? (
+              <div className="space-y-2.5 rounded-2xl border border-[var(--ubma-gold)] bg-[var(--ubma-gold-soft)] p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[var(--ubma-gold)]">
+                  Créneau indisponible — {alternatives.length} alternative
+                  {alternatives.length > 1 ? "s" : ""} compatible
+                  {alternatives.length > 1 ? "s" : ""}
+                </h3>
+                <div className="space-y-2">
+                  {alternatives.map((alt, idx) => {
+                    const altRoom = rooms.find((r) => r.id === alt.room_id);
+                    const blocLabel = altRoom
+                      ? inferBlocFromCode(altRoom.code)
+                      : alt.same_building
+                        ? "Même bloc"
+                        : "Autre bloc";
+                    return (
+                      <div
+                        key={`${alt.room_id}-${alt.proposed_start}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--glass-border-subtle)] bg-white px-3 py-2.5"
+                      >
+                        <div>
+                          <p className="font-mono text-xs font-bold text-[var(--text-primary)]">
+                            {alt.room_code} · {blocLabel} · {alt.max_capacity} pl.
+                          </p>
+                          <p className="tabular-nums text-[11px] text-[var(--text-secondary)]">
+                            {formatFrenchShortDate(alt.proposed_start.slice(0, 10))}{" "}
+                            • {toLocalTimeInput(alt.proposed_start)}–
+                            {toLocalTimeInput(alt.proposed_end)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleApplyAlternative(alt)}
+                          disabled={submitting}
+                          className="min-h-[36px] rounded-lg bg-[var(--ubma-emerald-strong)] px-3 text-xs font-semibold text-white transition hover:opacity-95"
+                        >
+                          Choisir cette alternative
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>

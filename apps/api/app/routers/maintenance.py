@@ -568,6 +568,7 @@ async def list_maintenance_tickets(
     room_id: Optional[uuid.UUID] = None,
     status_filter: Optional[MaintenanceStatus] = None,
     urgency: Optional[MaintenanceUrgency] = None,
+    view: Literal["active", "archive", "all"] = "active",
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[MaintenanceTicketOut]:
@@ -579,6 +580,10 @@ async def list_maintenance_tickets(
         conditions.append(MaintenanceTicket.room_id == room_id)
     if status_filter is not None:
         conditions.append(MaintenanceTicket.status == status_filter)
+    elif view == "active":
+        conditions.append(MaintenanceTicket.status != MaintenanceStatus.CLOTURE)
+    elif view == "archive":
+        conditions.append(MaintenanceTicket.status == MaintenanceStatus.CLOTURE)
     if urgency is not None:
         conditions.append(MaintenanceTicket.urgency == urgency)
 
@@ -859,6 +864,12 @@ async def update_maintenance_progress(
             "progress_pct": ticket.progress_pct,
             "room_code": room.code,
             "room_status": room.status.value,
+            "room_restored": room_restored,
+            "final_cost": (
+                str(ticket.final_cost)
+                if ticket.final_cost is not None
+                else None
+            ),
             "note": body.note,
         },
     )

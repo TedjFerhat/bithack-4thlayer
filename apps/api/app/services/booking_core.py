@@ -85,6 +85,13 @@ class ReservationOut(BaseModel):
     validated_by: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime
+    can_validate: bool = False
+    room_code: Optional[str] = None
+    room_name: Optional[str] = None
+    bloc_name: Optional[str] = None
+    room_capacity: Optional[int] = None
+    room_exam_capacity: Optional[int] = None
+    requester_role: Optional[str] = None
 
 
 class ReservationCreateOutcome(BaseModel):
@@ -110,7 +117,14 @@ class RecurringReservationOutcome(BaseModel):
     conflicts: list[RecurringConflictOut]
 
 
-def to_reservation_out(row: Reservation) -> ReservationOut:
+def to_reservation_out(
+    row: Reservation,
+    *,
+    can_validate: bool = False,
+    room: Room | None = None,
+    bloc_name: str | None = None,
+    requester_role: str | None = None,
+) -> ReservationOut:
     return ReservationOut(
         id=row.id,
         room_id=row.room_id,
@@ -136,6 +150,13 @@ def to_reservation_out(row: Reservation) -> ReservationOut:
         validated_by=row.validated_by,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        can_validate=can_validate,
+        room_code=room.code if room is not None else None,
+        room_name=room.name if room is not None else None,
+        bloc_name=bloc_name,
+        room_capacity=room.max_capacity if room is not None else None,
+        room_exam_capacity=room.exam_capacity if room is not None else None,
+        requester_role=requester_role,
     )
 
 
