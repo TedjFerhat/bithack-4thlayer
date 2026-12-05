@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 
-DEFAULT_DATABASE_URL = "postgresql://pui_ubma:pui_ubma_secret@127.0.0.1:5432/r13_patrimoine"
+DEFAULT_DATABASE_URL = "postgresql://pui_ubma:pui_ubma_secret@127.0.0.1:15432/r13_patrimoine"
 
 
 def get_async_database_url() -> str:

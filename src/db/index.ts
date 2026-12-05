@@ -4,7 +4,7 @@ import * as schema from "./schema";
 
 const connectionString =
   process.env.DATABASE_URL ??
-  "postgresql://pui_ubma:pui_ubma_secret@127.0.0.1:5432/r13_patrimoine";
+  "postgresql://pui_ubma:pui_ubma_secret@127.0.0.1:15432/r13_patrimoine";
 
 const globalForDb = globalThis as unknown as {
   postgresClient: postgres.Sql | undefined;
