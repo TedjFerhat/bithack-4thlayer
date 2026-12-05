@@ -1,40 +1,28 @@
 # R13 — UBMAsys (Patrimoine & Occupation des Salles V2.0)
 
-Plateforme de gestion du patrimoine immobilier, des attributions semestrielles, des réservations, de la maintenance et de l'interopérabilité pour l'Université Badji Mokhtar Annaba (`bithack-4thlayer`).
+Plateforme de gestion du patrimoine universitaire , des attributions semestrielles, des réservations, de la maintenance et de l'interopérabilité pour l'Université Badji Mokhtar Annaba (`bithack-4thlayer`).
 
-## Couverture CDC R13 V2.0
+## what we made here for yall :
 
-- **Modules M1–M9** : Authentification & RBAC/2FA (`M1`), Référentiel Patrimoine & Inventaire R7 (`M2`), Attributions Semestrielles & Amphis Partagés (`M3`), Réservations & Anti-Conflit (`M4`), Calendrier Universitaire (`M5`), Maintenance & Escalade SLA (`M6`), Notifications & Audit (`M7`), Tableaux de Bord `TB-01..TB-04` (`M8`), Exports PDF/Excel `D-01..D-05` & Interopérabilité R1/R2 (`M9`).
+- **Modules M1–M9** : Authentification & RBAC/2FA (`M1`), Référentiel Patrimoine & Inventaire R7 (`M2`), Attributions Semestrielles & Amphis Partagés (`M3`), Réservations & Anti-Conflit (`M4`), Calendrier Universitaire (`M5`), Maintenance & Escalade SLA (`M6`), Notifications & Audit (`M7`), Tableaux de Bord `TB-doyen.....-TB-agent` (`M8`), Editioning ANd Exports PDF/Excel & Interopérabilité R1/R2 (`M9`).
 - **Règles de gestion RG-01–RG-16** : Périmètres faculté/département/central (`RG-01..RG-03`), anti-double-réservation `btree_gist` (`RG-04`), blocage jours fériés/maintenance (`RG-05..RG-06`), capacité normale vs examen 50% (`SA-04`), taux d'occupation réel vs réservé (`RG-11`), escalade SLA 48h/7j (`RG-12`), traçabilité `audit_logs` (`RG-16`).
 - **Workflows W1–W4 & Bonus** : Cycle complet réservation/présence (`W1`), attribution semestrielle & copie S-1 (`W2`), ticket maintenance & SLA (`W3`), arbitrage inter-départemental (`W4`), carte 3D campus `/campus`, passeport QR de salle `/passport/[token]` avec check-in temps réel `RG-11`, accès rapide démo 12 rôles sur `/login`, simulation horloge SLA.
 
 ---
-
-## Tutoriel Jury — Lancer le projet en local (2 minutes)
-
-### Prérequis
+make sure u dowanload all these prequisites:
 
 - **Docker Desktop** (pour PostgreSQL 16 `btree_gist` et Redis 7)
 - **Python 3.12+**
 - **Node.js 20+** & **npm**
 
-### Étape 1 — Démarrer PostgreSQL & Redis
-
-Depuis la racine du dépôt :
+### Guide of running
+first make sure u have docker and wsl installed 
 
 ```bash
 docker compose up -d postgres redis
-```
-
-Vérifier que `r13_postgres` (`127.0.0.1:15432`) et `r13_redis` (`127.0.0.1:6379`) sont `healthy` :
-
-```bash
 docker compose ps
 ```
 
-### Étape 2 — Configurer, migrer, seeder et lancer l'API FastAPI (Port `8000`)
-
-#### Windows (PowerShell)
 
 ```powershell
 cd apps/api
@@ -50,25 +38,7 @@ python -m app.seed
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-#### Linux / macOS (Bash)
-
-```bash
-cd apps/api
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-export DATABASE_URL="postgresql://pui_ubma:pui_ubma_secret@127.0.0.1:15432/r13_patrimoine"
-export REDIS_URL="redis://127.0.0.1:6379"
-
-alembic upgrade head
-python -m app.seed
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-*(Option Docker pour l'API : `docker compose --profile api up -d --build` lance également l'API sur `http://localhost:8000`, puis `docker compose exec api python -m app.seed`.)*
-
-### Étape 3 — Lancer le Frontend Next.js (Port `3000`)
+### RUNNING frontend w nextjs  on ""
 
 Dans un second terminal, depuis la **racine** du dépôt :
 
@@ -78,21 +48,12 @@ npm run build
 npm run start
 ```
 
-*(Ou en mode développement : `npm run dev`.)*
+or with Npm run dev
 
-### URLs locales
+## liste des accounts 
 
-- **Application Web (Desktop Light Mode)** : `http://localhost:3000`
-- **Carte 3D Campus (Mobile / Dark Mode)** : `http://localhost:3000/campus`
-- **API Swagger / OpenAPI** : `http://localhost:8000/api/v1/docs`
-- **Healthcheck API** : `http://localhost:8000/api/v1/health`
+Mot de passe : 12345678
 
----
-
-## Comptes de démonstration V2.0 (Accès rapide sur `/login`)
-
-Mot de passe unique pour tous les comptes : **`12345678`**
-*(Des boutons d'accès rapide sont disponibles directement sous le formulaire `/login`.)*
 
 | Rôle | Email | Périmètre / Fonction | 2FA TOTP |
 | :--- | :--- | :--- | :--- |
@@ -111,23 +72,15 @@ Mot de passe unique pour tous les comptes : **`12345678`**
 
 *(Comptes alias également seedés : `a2@univ-annaba.dz`, `a3@univ-annaba.dz`, `n1@univ-annaba.dz`.)*
 
-## Jeu de données seedé (`python -m app.seed`)
+## the data used :
 
-- **8 facultés** + **2 salles centrales Rectorat** (`Auditorium Central`, `Salle des Conférences Rectorat`)
-- **40 salles Faculté de Technologie** (`H01`–`H14`, `J01`–`J13`, `K01`–`K11`, `Amphi 01`, `Amphi 02`) dont 2 en maintenance (`H04`, `K05`), 2 visio (`H14`, `J13`), capacité examen à 50%
-- **300 biens d'inventaire R7** (`INV-R7-*`), **40 attributions `2025-S2`**, **calendrier universitaire** (jours fériés, vacances, examens)
-- **161 réservations** (incluant 20+ séances R2 sans appel ouvert, des réservations actives aujourd'hui pour le passeport QR, et **3 conflits d'arbitrage actifs** prêts pour la démo `/arbitrage`)
+- **8 faculties and +40 salles 2departement , 3 blocs**
+-
+- **300 biens d'inventaire R7** 
+- **more than 150 réservations** ( des réservations actives aujourd'hui pour le passeport QR, et 
+**3 conflits d'arbitrage actifs** prêts pour  `/arbitrage`) **based on the rules gaved in the business model DE RG-04 jusqa rg-10**
 - **10 tickets de maintenance** (dont 1 en retard pour la démo horloge SLA et 1 local à 2 pannes/30j pour l'alerte récurrence `MA-05`)
 
-## Vérification automatisée
-
-```bash
-# Backend (depuis apps/api avec .venv activé et DATABASE_URL défini)
-pytest -v
-
-# Frontend (depuis la racine)
-npm run build
-```
 
 ## Stack & Documentation
 
