@@ -651,8 +651,11 @@ export async function createRecurringReservationApi(
 }
 
 export async function listReservationsApi(statusFilter?: ReservationStatus) {
-  const suffix = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
-  const res = await apiRequest<ReservationOut[]>(`/reservations${suffix}`);
+  const qs = new URLSearchParams({ limit: "200" });
+  if (statusFilter) qs.set("status", statusFilter);
+  const res = await apiRequest<ReservationOut[]>(
+    `/reservations?${qs.toString()}`,
+  );
   return res.data;
 }
 
@@ -772,6 +775,11 @@ export interface PublicCampusRoomOut {
   diploma_programs: string[];
   status: RoomStatus;
   qr_passport_token: string;
+  is_occupied_now?: boolean;
+  current_motif?: string | null;
+  current_requester_role?: string | null;
+  current_end_time?: string | null;
+  today_reservations_count?: number;
 }
 
 export interface RoomPassportResponse {
@@ -794,9 +802,22 @@ export interface RoomPassportResponse {
     usage_type: ReservationUsageType;
     start_time: string;
     end_time: string;
+    checked_in_real?: boolean;
+    usage_status?: string | null;
   } | null;
   active_tickets_count: number;
   next_exam_in_minutes: number | null;
+  is_occupied_now?: boolean;
+  today_schedule?: Array<{
+    id: string;
+    motif: string;
+    usage_type: ReservationUsageType;
+    status: ReservationStatus;
+    start_time: string;
+    end_time: string;
+    requester_role: string;
+    is_current: boolean;
+  }>;
 }
 
 export interface VisionTriageResponse {

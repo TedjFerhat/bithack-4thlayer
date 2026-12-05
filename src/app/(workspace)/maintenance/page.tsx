@@ -43,7 +43,11 @@ import {
   visionTriageApi,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { formatMaintenanceStatus, formatUrgency } from "@/lib/formatters";
+import {
+  formatAlgiersDateTime,
+  formatMaintenanceStatus,
+  formatUrgency,
+} from "@/lib/formatters";
 import { useI18n } from "@/lib/i18n";
 
 const W2_STEPS = [
@@ -550,7 +554,7 @@ function MaintenanceInner() {
                   ) : null}
                   {tk.due_at ? (
                     <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
-                      SLA: {tk.due_at.slice(0, 16).replace("T", " ")}
+                      SLA: {formatAlgiersDateTime(tk.due_at)}
                     </span>
                   ) : null}
                 </div>

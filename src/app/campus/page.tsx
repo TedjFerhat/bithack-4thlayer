@@ -395,6 +395,7 @@ export default function CampusMobilePage() {
               ) : (
                 matchingRooms.map((room) => {
                   const isMaint = room.status === "maintenance";
+                  const isOccupiedNow = !isMaint && Boolean(room.is_occupied_now);
                   return (
                     <div
                       key={room.id}
@@ -412,12 +413,31 @@ export default function CampusMobilePage() {
                             className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                               isMaint
                                 ? "bg-[var(--ubma-crimson-soft)] text-[var(--ubma-crimson)]"
-                                : "bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
+                                : isOccupiedNow
+                                  ? "bg-[var(--ubma-gold-soft)] text-[var(--ubma-gold)]"
+                                  : "bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
                             }`}
                           >
-                            {formatRoomStatus(room.status, locale)}
+                            {isOccupiedNow
+                              ? "En cours"
+                              : formatRoomStatus(room.status, locale)}
                           </span>
                         </div>
+
+                        {isOccupiedNow && room.current_motif ? (
+                          <p className="truncate text-[11px] font-medium text-[var(--ubma-gold)]">
+                            {room.current_motif}
+                            {room.current_requester_role
+                              ? ` · ${room.current_requester_role}`
+                              : ""}
+                          </p>
+                        ) : (room.today_reservations_count ?? 0) > 0 ? (
+                          <p className="text-[11px] font-medium text-[var(--ubma-blue)]">
+                            {room.today_reservations_count} séance
+                            {(room.today_reservations_count ?? 0) > 1 ? "s" : ""}{" "}
+                            aujourd&apos;hui
+                          </p>
+                        ) : null}
 
                         <div className="tabular-nums flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-secondary)]">
                           <span>{formatSpaceType(room.space_type, locale)}</span>

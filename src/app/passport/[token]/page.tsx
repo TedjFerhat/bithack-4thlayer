@@ -18,6 +18,8 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
+  formatAlgiersClock,
+  formatReservationStatus,
   formatRoomStatus,
   formatSpaceType,
   formatUsageType,
@@ -98,10 +100,15 @@ function RoomPassportInner({
                   className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
                     passport.room.status === "maintenance"
                       ? "bg-[var(--ubma-crimson-soft)] text-[var(--ubma-crimson)]"
-                      : "bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
+                      : passport.is_occupied_now
+                        ? "bg-[var(--ubma-gold-soft)] text-[var(--ubma-gold)]"
+                        : "bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
                   }`}
                 >
-                  {formatRoomStatus(passport.room.status, locale)}
+                  {passport.room.status !== "maintenance" &&
+                  passport.is_occupied_now
+                    ? "Séance en cours"
+                    : formatRoomStatus(passport.room.status, locale)}
                 </span>
               </div>
               <h1 className="font-display text-lg font-bold text-[var(--text-primary)]">
@@ -123,12 +130,16 @@ function RoomPassportInner({
               <div className="space-y-2 rounded-2xl border border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] p-4">
                 <div className="flex items-center gap-2 text-xs font-bold text-[var(--ubma-emerald)]">
                   <ShieldCheck className="h-4 w-4" />
-                  <span>{t("bookingQrPass")}</span>
+                  <span>
+                    {passport.access_pass.valid
+                      ? "Accès autorisé · Présence enregistrée (Occupation réelle RG-11)"
+                      : t("bookingQrPass")}
+                  </span>
                 </div>
                 <p className="text-xs text-[var(--text-primary)]">
                   {formatUsageType(passport.access_pass.usage_type, locale)} ·{" "}
-                  {passport.access_pass.start_time.slice(11, 16)}–
-                  {passport.access_pass.end_time.slice(11, 16)}
+                  {formatAlgiersClock(passport.access_pass.start_time)}–
+                  {formatAlgiersClock(passport.access_pass.end_time)}
                 </p>
                 <p className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
                   <QrCode className="h-3.5 w-3.5" />
@@ -136,6 +147,65 @@ function RoomPassportInner({
                     {passport.access_pass.qr_access_token}
                   </span>
                 </p>
+              </div>
+            ) : user ? (
+              <div className="rounded-2xl border border-[var(--glass-border-subtle)] bg-slate-50 px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+                Aucune réservation confirmée active pour votre compte sur ce créneau.
+              </div>
+            ) : (
+              <Link
+                href="/login"
+                className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-[var(--ubma-blue)] bg-[var(--ubma-blue-soft)] px-3 text-xs font-semibold text-[var(--ubma-blue)]"
+              >
+                Se connecter pour valider l&apos;accès &amp; la présence réelle
+              </Link>
+            )}
+
+            {(passport.today_schedule ?? []).length > 0 ? (
+              <div className="space-y-2 rounded-2xl border border-[var(--glass-border-subtle)] p-3.5">
+                <p className="font-mono text-[11px] font-bold uppercase tracking-wide text-[var(--text-muted)]">
+                  Programme d&apos;aujourd&apos;hui (
+                  {(passport.today_schedule ?? []).length})
+                </p>
+                <div className="space-y-2">
+                  {(passport.today_schedule ?? []).map((item) => (
+                    <div
+                      key={item.id}
+                      className={`space-y-1 rounded-xl border p-2.5 text-xs ${
+                        item.is_current
+                          ? "border-[var(--ubma-gold)] bg-[var(--ubma-gold-soft)]/50"
+                          : "border-[var(--glass-border-subtle)] bg-slate-50/70"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="tabular-nums font-mono font-bold text-[var(--text-primary)]">
+                          {formatAlgiersClock(item.start_time)}–
+                          {formatAlgiersClock(item.end_time)}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--ubma-blue)]">
+                            {item.requester_role}
+                          </span>
+                          {item.is_current ? (
+                            <span className="rounded bg-[var(--ubma-gold-strong)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              En cours
+                            </span>
+                          ) : (
+                            <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                              {formatReservationStatus(item.status, locale)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <p className="font-semibold text-[var(--text-primary)]">
+                        {item.motif}
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        {formatUsageType(item.usage_type, locale)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : null}
 

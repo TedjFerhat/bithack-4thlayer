@@ -28,7 +28,13 @@ import {
   type RoomOut,
 } from "@/lib/api";
 import { isGovernanceRole, useAuth } from "@/lib/auth";
-import { formatSpaceType, formatUsageType } from "@/lib/formatters";
+import {
+  formatAlgiersClock,
+  formatAlgiersDate,
+  formatAlgiersSlot,
+  formatSpaceType,
+  formatUsageType,
+} from "@/lib/formatters";
 import { useI18n } from "@/lib/i18n";
 
 export interface BookingPrefill {
@@ -75,7 +81,7 @@ function nextValidAcademicDateStr(): string {
 }
 
 function toLocalDateInput(iso?: string): string {
-  if (iso && iso.length >= 10) return iso.slice(0, 10);
+  if (iso && iso.length >= 10) return formatAlgiersDate(iso);
   return nextValidAcademicDateStr();
 }
 
@@ -104,8 +110,8 @@ function isWeekendFriSat(dateStr: string): boolean {
 
 function toLocalTimeInput(iso?: string, fallback = "08:00"): string {
   if (!iso) return fallback;
-  const match = iso.match(/T(\d{2}:\d{2})/);
-  return match ? match[1] : fallback;
+  const formatted = formatAlgiersClock(iso);
+  return formatted || fallback;
 }
 
 function normalizeClockSeconds(clock: string, fallback = "08:00"): string {
@@ -889,7 +895,10 @@ export function BookingDrawer({
           open={qrModalOpen}
           title={outcome.reservation.motif}
           codeLabel={selectedRoom?.code ?? "ACCES-QR"}
-          subtitle={`${outcome.reservation.start_time.slice(0, 16).replace("T", " ")} → ${outcome.reservation.end_time.slice(11, 16)}`}
+          subtitle={formatAlgiersSlot(
+            outcome.reservation.start_time,
+            outcome.reservation.end_time,
+          )}
           qrValue={`${getApiBaseUrl()}/reservations/verify-qr/${outcome.reservation.qr_access_token}`}
           downloadLabel={t("qrDownloadPng")}
           printLabel={t("qrPrintPoster")}

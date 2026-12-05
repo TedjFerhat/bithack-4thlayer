@@ -719,8 +719,8 @@ async def _seed_reservations(
     prefixes = ("Cours", "TD", "TP", "Examen", "Rattrapage")
     requester_emails = (
         "a2@univ-annaba.dz",
-        "n1@univ-annaba.dz",
-        "n2@univ-annaba.dz",
+        "n1_info@univ-annaba.dz",
+        "n1_elec@univ-annaba.dz",
         "a2_1@univ-annaba.dz",
         "a2_2@univ-annaba.dz",
         "n4@univ-annaba.dz",
@@ -799,6 +799,41 @@ async def _seed_reservations(
                 usage_status=usage_status,
                 idempotency_key=f"SEED-RES-{idx + 1:03d}",
                 validated_by=validator,
+            )
+        )
+        created += 1
+
+    today_specs = [
+        ("H01", "a2_1@univ-annaba.dz", time(8, 0), time(12, 0), "Cours — Génie Logiciel (MIAGE L2)", ReservationUsageType.COURS_REGULIER, 1, ReservationStatus.CONFIRMEE, 32),
+        ("H02", "a2_2@univ-annaba.dz", time(8, 0), time(12, 0), "TD — Architecture des Systèmes (DD2 S3)", ReservationUsageType.COURS_REGULIER, 1, ReservationStatus.CONFIRMEE, 28),
+        ("Amphi 01", "n1_info@univ-annaba.dz", time(10, 0), time(12, 0), "Cours — Systèmes d'exploitation (MIAGE L2)", ReservationUsageType.COURS_REGULIER, 1, ReservationStatus.CONFIRMEE, 120),
+        ("J01", "a2_1@univ-annaba.dz", time(14, 0), time(16, 0), "Soutenance — Projet de Fin de Cycle (MIAGE L2)", ReservationUsageType.SOUTENANCE, 4, ReservationStatus.CONFIRMEE, 24),
+        ("K01", "n1_elec@univ-annaba.dz", time(14, 0), time(16, 0), "Réunion — Commission Pédagogique Électronique", ReservationUsageType.REUNION, 5, ReservationStatus.DEMANDEE, 18),
+        ("K10", "n4@univ-annaba.dz", time(10, 0), time(12, 0), "TP — Électronique Générale (DD2 S3)", ReservationUsageType.COURS_REGULIER, 1, ReservationStatus.CONFIRMEE, 20),
+    ]
+    for t_idx, (r_code, u_email, st_t, et_t, t_motif, t_usage, t_rank, t_status, t_head) in enumerate(today_specs, 1):
+        t_room = rooms_by_code[r_code]
+        t_user = users_by_email[u_email]
+        session.add(
+            Reservation(
+                room_id=t_room.id,
+                requester_id=t_user.id,
+                start_time=datetime.combine(today_local, st_t, tzinfo=ALGIERS_TZ),
+                end_time=datetime.combine(today_local, et_t, tzinfo=ALGIERS_TZ),
+                motif=t_motif,
+                usage_type=t_usage,
+                priority_rank=t_rank,
+                headcount=t_head,
+                required_equipment={"vp": True},
+                status=t_status,
+                source=ReservationSource.UI,
+                usage_status=ReservationUsageStatus.INCONNU,
+                idempotency_key=f"SEED-TODAY-{t_idx:02d}",
+                validated_by=(
+                    users_by_email["n2@univ-annaba.dz"].id
+                    if t_status == ReservationStatus.CONFIRMEE
+                    else None
+                ),
             )
         )
         created += 1

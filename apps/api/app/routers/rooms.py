@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -26,6 +26,7 @@ from app.models import (
     R7BudgetStatus,
     Reservation,
     ReservationStatus,
+    ReservationUsageStatus,
     ReservationUsageType,
     Room,
     RoomSpaceType,
@@ -60,6 +61,11 @@ class PublicCampusRoomOut(BaseModel):
     diploma_programs: list[str] = Field(default_factory=list)
     status: RoomStatus
     qr_passport_token: uuid.UUID
+    is_occupied_now: bool = False
+    current_motif: Optional[str] = None
+    current_requester_role: Optional[str] = None
+    current_end_time: Optional[datetime] = None
+    today_reservations_count: int = 0
 
 
 class PropertyUnitOut(BaseModel):
@@ -453,6 +459,8 @@ class PassportAccessPass(BaseModel):
     usage_type: ReservationUsageType
     start_time: datetime
     end_time: datetime
+    checked_in_real: bool = False
+    usage_status: Optional[str] = None
 
 
 class PassportRoomSummary(BaseModel):
@@ -468,11 +476,24 @@ class PassportRoomSummary(BaseModel):
     status: RoomStatus
 
 
+class PassportScheduleItem(BaseModel):
+    id: uuid.UUID
+    motif: str
+    usage_type: ReservationUsageType
+    status: ReservationStatus
+    start_time: datetime
+    end_time: datetime
+    requester_role: str
+    is_current: bool = False
+
+
 class RoomPassportResponse(BaseModel):
     room: PassportRoomSummary
     access_pass: Optional[PassportAccessPass] = None
     active_tickets_count: int
     next_exam_in_minutes: Optional[int] = None
+    is_occupied_now: bool = False
+    today_schedule: list[PassportScheduleItem] = Field(default_factory=list)
 
 
 class RoomHistoryTicketItem(BaseModel):
@@ -521,6 +542,42 @@ async def list_public_campus_rooms(
     )
     d_norm = diploma.strip().lower() if diploma and diploma.strip() else None
 
+    now_utc = datetime.now(timezone.utc)
+    algiers_tz = timezone(timedelta(hours=1))
+    today_local = now_utc.astimezone(algiers_tz).date()
+    day_start = datetime.combine(today_local, time(0, 0), tzinfo=algiers_tz)
+    day_end = datetime.combine(today_local, time(23, 59, 59), tzinfo=algiers_tz)
+
+    today_rows = (
+        await db.execute(
+            select(Reservation, User.role)
+            .join(User, Reservation.requester_id == User.id)
+            .where(
+                and_(
+                    Reservation.status.in_(
+                        [ReservationStatus.CONFIRMEE, ReservationStatus.DEMANDEE]
+                    ),
+                    Reservation.start_time <= day_end,
+                    Reservation.end_time >= day_start,
+                )
+            )
+            .order_by(Reservation.start_time.asc())
+        )
+    ).all()
+
+    today_count_by_room: dict[uuid.UUID, int] = {}
+    current_by_room: dict[uuid.UUID, tuple[Reservation, str]] = {}
+    for res_row, req_role in today_rows:
+        today_count_by_room[res_row.room_id] = (
+            today_count_by_room.get(res_row.room_id, 0) + 1
+        )
+        if (
+            res_row.status == ReservationStatus.CONFIRMEE
+            and res_row.start_time <= now_utc <= res_row.end_time
+            and res_row.room_id not in current_by_room
+        ):
+            current_by_room[res_row.room_id] = (res_row, req_role.value)
+
     results: list[PublicCampusRoomOut] = []
     for room, building in rows:
         eq_flags, diplomas = _extract_equipment_and_diplomas(room.equipment)
@@ -540,6 +597,7 @@ async def list_public_campus_rooms(
             ).lower()
             if q_norm not in haystack:
                 continue
+        cur_pair = current_by_room.get(room.id)
         results.append(
             PublicCampusRoomOut(
                 id=room.id,
@@ -554,6 +612,11 @@ async def list_public_campus_rooms(
                 diploma_programs=diplomas,
                 status=room.status,
                 qr_passport_token=room.qr_passport_token,
+                is_occupied_now=cur_pair is not None,
+                current_motif=cur_pair[0].motif if cur_pair else None,
+                current_requester_role=cur_pair[1] if cur_pair else None,
+                current_end_time=cur_pair[0].end_time if cur_pair else None,
+                today_reservations_count=today_count_by_room.get(room.id, 0),
             )
         )
     return results
@@ -615,13 +678,34 @@ async def get_room_passport(
 
     access_pass: PassportAccessPass | None = None
     if caller_res is not None:
+        is_valid_pass = room.status == RoomStatus.DISPONIBLE
+        checked_in_real = False
+        if is_valid_pass:
+            if (
+                caller_res.usage_status != ReservationUsageStatus.OUI
+                or caller_res.attendance_opened is not True
+            ):
+                caller_res.usage_status = ReservationUsageStatus.OUI
+                caller_res.attendance_opened = True
+                await write_audit_log(
+                    db,
+                    actor_id=caller_user_id,
+                    action="reservation.qr_checkin",
+                    entity_type="reservation",
+                    entity_id=caller_res.id,
+                    payload={"room_code": room.code, "usage_status": "oui"},
+                )
+                await db.commit()
+            checked_in_real = True
         access_pass = PassportAccessPass(
-            valid=(room.status == RoomStatus.DISPONIBLE),
+            valid=is_valid_pass,
             reservation_id=caller_res.id,
             qr_access_token=caller_res.qr_access_token,
             usage_type=caller_res.usage_type,
             start_time=caller_res.start_time,
             end_time=caller_res.end_time,
+            checked_in_real=checked_in_real,
+            usage_status=caller_res.usage_status.value,
         )
 
     active_tickets_count = int(
@@ -665,6 +749,51 @@ async def get_room_passport(
             0, int((next_exam.start_time - now).total_seconds() // 60)
         )
 
+    algiers_tz = timezone(timedelta(hours=1))
+    today_local = now.astimezone(algiers_tz).date()
+    day_start = datetime.combine(today_local, time(0, 0), tzinfo=algiers_tz)
+    day_end = datetime.combine(today_local, time(23, 59, 59), tzinfo=algiers_tz)
+
+    today_rows = (
+        await db.execute(
+            select(Reservation, User.role)
+            .join(User, Reservation.requester_id == User.id)
+            .where(
+                and_(
+                    Reservation.room_id == room.id,
+                    Reservation.status.in_(
+                        [ReservationStatus.CONFIRMEE, ReservationStatus.DEMANDEE]
+                    ),
+                    Reservation.start_time <= day_end,
+                    Reservation.end_time >= day_start,
+                )
+            )
+            .order_by(Reservation.start_time.asc())
+        )
+    ).all()
+
+    today_schedule: list[PassportScheduleItem] = []
+    is_occupied_now = False
+    for r_item, r_role in today_rows:
+        is_cur = (
+            r_item.status == ReservationStatus.CONFIRMEE
+            and r_item.start_time <= now <= r_item.end_time
+        )
+        if is_cur:
+            is_occupied_now = True
+        today_schedule.append(
+            PassportScheduleItem(
+                id=r_item.id,
+                motif=r_item.motif,
+                usage_type=r_item.usage_type,
+                status=r_item.status,
+                start_time=r_item.start_time,
+                end_time=r_item.end_time,
+                requester_role=r_role.value,
+                is_current=is_cur,
+            )
+        )
+
     eq_flags, diplomas = _extract_equipment_and_diplomas(room.equipment)
     return RoomPassportResponse(
         room=PassportRoomSummary(
@@ -682,6 +811,8 @@ async def get_room_passport(
         access_pass=access_pass,
         active_tickets_count=active_tickets_count,
         next_exam_in_minutes=next_exam_mins,
+        is_occupied_now=is_occupied_now,
+        today_schedule=today_schedule,
     )
 
 

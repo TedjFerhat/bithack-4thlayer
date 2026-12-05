@@ -15,7 +15,6 @@ import { useWorkspace } from "@/components/shell/workspace-context";
 import {
   ApiError,
   decideReservationApi,
-  declareReservationUsageApi,
   getApiBaseUrl,
   listReservationsApi,
   verifyReservationQrApi,
@@ -24,7 +23,11 @@ import {
   type ReservationUsageType,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { formatReservationStatus, formatUsageType } from "@/lib/formatters";
+import {
+  formatAlgiersDate,
+  formatReservationStatus,
+  formatUsageType,
+} from "@/lib/formatters";
 import { useI18n } from "@/lib/i18n";
 
 type ReservationTab = "validate" | "mine" | "scope";
@@ -110,11 +113,15 @@ export default function ReservationsPage() {
   const { openBookingDrawer, openCopilot, cachedRooms, bookingVersion } =
     useWorkspace();
 
-  const [tab, setTab] = useState<ReservationTab>("mine");
+  const [tab, setTab] = useState<ReservationTab>("validate");
+  const [tabInitialized, setTabInitialized] = useState(false);
   const [statusFilter, setStatusFilter] = useState<"all" | ReservationStatus>(
     "all",
   );
   const [searchQuery, setSearchQuery] = useState("");
+  const [blocFilter, setBlocFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [allReservations, setAllReservations] = useState<ReservationOut[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -146,6 +153,12 @@ export default function ReservationsPage() {
   useEffect(() => {
     setNowMs(Date.now());
   }, [allReservations]);
+
+  useEffect(() => {
+    if (!user || tabInitialized) return;
+    setTab(canValidateRole ? "validate" : "mine");
+    setTabInitialized(true);
+  }, [user, canValidateRole, tabInitialized]);
 
   const loadData = useCallback(async () => {
     try {
@@ -203,7 +216,7 @@ export default function ReservationsPage() {
   const myReservations = useMemo(
     () =>
       allReservations.filter((res) =>
-        user ? res.requester_id === user.id : true,
+        user ? res.requester_id === user.id : false,
       ),
     [allReservations, user],
   );
@@ -232,12 +245,17 @@ export default function ReservationsPage() {
 
   const searchFilteredTab = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return tabBaseReservations;
     return tabBaseReservations.filter((res) => {
       const cached = roomMetaById.get(res.room_id);
+      const blocRaw = res.bloc_name ?? cached?.bloc ?? "";
+      if (blocFilter && blocRaw !== blocFilter) return false;
+      const resDate = formatAlgiersDate(res.start_time);
+      if (dateFrom && resDate < dateFrom) return false;
+      if (dateTo && resDate > dateTo) return false;
+      if (!q) return true;
       const code = (res.room_code ?? cached?.code ?? "").toLowerCase();
       const name = (res.room_name ?? cached?.name ?? "").toLowerCase();
-      const bloc = (res.bloc_name ?? cached?.bloc ?? "").toLowerCase();
+      const bloc = blocRaw.toLowerCase();
       const diplomas = (cached?.diplomas ?? []).join(" ").toLowerCase();
       const reqRole = (res.requester_role ?? "").toLowerCase();
       return (
@@ -249,7 +267,14 @@ export default function ReservationsPage() {
         reqRole.includes(q)
       );
     });
-  }, [tabBaseReservations, searchQuery, roomMetaById]);
+  }, [
+    tabBaseReservations,
+    searchQuery,
+    blocFilter,
+    dateFrom,
+    dateTo,
+    roomMetaById,
+  ]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<"all" | ReservationStatus, number> = {
@@ -414,7 +439,7 @@ export default function ReservationsPage() {
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
@@ -441,15 +466,70 @@ export default function ReservationsPage() {
           ))}
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="pointer-events-none absolute top-1/2 start-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Salle (H01, Amphi 01), motif, rôle..."
-            className="min-h-[38px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] ps-8 pe-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
-          />
+        <div className="lg-panel flex flex-wrap items-center gap-2.5 rounded-2xl p-3">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute top-1/2 start-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Salle (H01, Amphi 01), motif, rôle..."
+              className="min-h-[38px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-white ps-8 pe-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
+            />
+          </div>
+
+          <select
+            value={blocFilter}
+            onChange={(e) => setBlocFilter(e.target.value)}
+            aria-label="Filtrer par bloc"
+            className="min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-white px-3 text-xs text-[var(--text-primary)]"
+          >
+            <option value="">Tous les blocs</option>
+            <option value="Bloc H">Bloc H</option>
+            <option value="Bloc J">Bloc J</option>
+            <option value="Bloc K">Bloc K</option>
+            <option value="Rectorat">Rectorat</option>
+          </select>
+
+          <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+            <span className="font-medium">Du</span>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              aria-label="Date de début"
+              className="tabular-nums min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-white px-2.5 text-xs text-[var(--text-primary)]"
+            />
+            <span className="font-medium">Au</span>
+            <input
+              type="date"
+              value={dateTo}
+              min={dateFrom || undefined}
+              onChange={(e) => setDateTo(e.target.value)}
+              aria-label="Date de fin"
+              className="tabular-nums min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-white px-2.5 text-xs text-[var(--text-primary)]"
+            />
+          </div>
+
+          {searchQuery ||
+          blocFilter ||
+          dateFrom ||
+          dateTo ||
+          statusFilter !== "all" ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setBlocFilter("");
+                setDateFrom("");
+                setDateTo("");
+                setStatusFilter("all");
+              }}
+              className="min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              Réinitialiser
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -480,17 +560,11 @@ export default function ReservationsPage() {
                 : (res.room_capacity ?? cached?.capacity);
 
             const startMs = new Date(res.start_time).getTime();
-            const endMs = new Date(res.end_time).getTime();
-            const isPast = nowMs > 0 && endMs < nowMs;
             const isFuture = nowMs > 0 && startMs > nowMs;
             const isRequester = Boolean(user && res.requester_id === user.id);
             const isAdmin = user?.role === "ADMIN";
 
             const showQrPass = res.status === "confirmee";
-            const showUsageToggle =
-              res.status === "confirmee" &&
-              isPast &&
-              (isRequester || isAdmin);
             const showCancel =
               (res.status === "demandee" ||
                 res.status === "confirmee" ||
@@ -593,63 +667,15 @@ export default function ReservationsPage() {
 
                 <div className="flex flex-col items-start gap-2 lg:items-end">
                   <div className="flex flex-wrap items-center gap-2">
-                    {showUsageToggle ? (
-                      <div className="inline-flex rounded-xl border border-[var(--glass-border-subtle)] p-0.5 text-[11px]">
-                        <button
-                          type="button"
-                          disabled={busyId === res.id}
-                          onClick={async () => {
-                            setBusyId(res.id);
-                            try {
-                              await declareReservationUsageApi(res.id, {
-                                usage_status: "oui",
-                              });
-                              await loadData();
-                            } finally {
-                              setBusyId(null);
-                            }
-                          }}
-                          className={`rounded-lg px-2.5 py-1 font-semibold ${
-                            res.usage_status === "oui"
-                              ? "bg-[var(--ubma-emerald)] text-white"
-                              : "text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          Utilisée
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === res.id}
-                          onClick={async () => {
-                            setBusyId(res.id);
-                            try {
-                              await declareReservationUsageApi(res.id, {
-                                usage_status: "non",
-                              });
-                              await loadData();
-                            } finally {
-                              setBusyId(null);
-                            }
-                          }}
-                          className={`rounded-lg px-2.5 py-1 font-semibold ${
-                            res.usage_status === "non"
-                              ? "bg-[var(--ubma-crimson)] text-white"
-                              : "text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          Non utilisée
-                        </button>
-                      </div>
-                    ) : null}
-
                     {showQrPass ? (
                       <button
                         type="button"
                         onClick={() => void handleOpenPassQr(res)}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] px-3 font-mono text-xs font-semibold text-[var(--ubma-emerald)]"
+                        title={t("bookingQrPass")}
+                        aria-label={t("bookingQrPass")}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)] transition hover:opacity-90"
                       >
-                        <QrCode className="h-3.5 w-3.5" />
-                        <span>{t("bookingQrPass")}</span>
+                        <QrCode className="h-4 w-4" />
                       </button>
                     ) : null}
 

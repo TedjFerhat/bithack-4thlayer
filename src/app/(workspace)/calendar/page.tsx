@@ -22,7 +22,11 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
-import { formatReservationStatus, formatUsageType } from "@/lib/formatters";
+import {
+  formatAlgiersClock,
+  formatReservationStatus,
+  formatUsageType,
+} from "@/lib/formatters";
 import { useCalendarSse } from "@/lib/use-calendar-sse";
 
 type CalendarViewMode = "day" | "week" | "month";
@@ -424,7 +428,8 @@ export default function CalendarPage() {
                       </span>
                       <span className="tabular-nums inline-flex items-center gap-1 font-mono text-[11px] text-[var(--text-secondary)]">
                         <Clock className="h-3 w-3" />
-                        {ev.start_time.slice(11, 16)}–{ev.end_time.slice(11, 16)}
+                        {formatAlgiersClock(ev.start_time)}–
+                        {formatAlgiersClock(ev.end_time)}
                       </span>
                     </div>
                     <p className="mt-1 truncate text-xs font-medium text-[var(--text-primary)]">

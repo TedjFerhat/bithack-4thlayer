@@ -204,3 +204,62 @@ export function formatTriggerType(
       ? "Priority Override"
       : "Priorité académique";
 }
+
+export function formatAlgiersClock(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    const m = iso.match(/T(\d{2}:\d{2})/);
+    return m ? m[1] : "";
+  }
+  return new Intl.DateTimeFormat("fr-FR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "Africa/Algiers",
+  }).format(d);
+}
+
+export function formatAlgiersDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: "Africa/Algiers",
+  }).formatToParts(d);
+  const y = parts.find((p) => p.type === "year")?.value ?? "";
+  const m = parts.find((p) => p.type === "month")?.value ?? "";
+  const day = parts.find((p) => p.type === "day")?.value ?? "";
+  return `${y}-${m}-${day}`;
+}
+
+export function formatAlgiersDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
+  return new Intl.DateTimeFormat("fr-FR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "Africa/Algiers",
+  }).format(d);
+}
+
+export function formatAlgiersSlot(startIso: string, endIso: string): string {
+  const s = new Date(startIso);
+  const e = new Date(endIso);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) {
+    return `${startIso.slice(0, 16).replace("T", " ")} → ${endIso.slice(11, 16)}`;
+  }
+  const day = new Intl.DateTimeFormat("fr-FR", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    timeZone: "Africa/Algiers",
+  })
+    .format(s)
+    .replace(".", "");
+  return `${day.charAt(0).toUpperCase() + day.slice(1)} • ${formatAlgiersClock(startIso)}–${formatAlgiersClock(endIso)}`;
+}

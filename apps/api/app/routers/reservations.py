@@ -368,6 +368,21 @@ async def verify_reservation_qr(
     else:
         window_state = "active"
         valid = True
+        if (
+            reservation.usage_status != ReservationUsageStatus.OUI
+            or reservation.attendance_opened is not True
+        ):
+            reservation.usage_status = ReservationUsageStatus.OUI
+            reservation.attendance_opened = True
+            await write_audit_log(
+                db,
+                actor_id=requester.id,
+                action="reservation.qr_checkin",
+                entity_type="reservation",
+                entity_id=reservation.id,
+                payload={"room_code": room.code, "usage_status": "oui"},
+            )
+            await db.commit()
 
     return QrVerifyResponse(
         valid=valid,
