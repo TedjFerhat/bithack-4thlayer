@@ -207,79 +207,99 @@ async def test_part3_full_security_seed_and_mfa_suite(
             assert a1_rbac.status_code == 403
 
             elevated_tokens: dict[str, str] = {}
-            for elevated_email, expected_role in (
-                ("admin@univ-annaba.dz", "ADMIN"),
+            async with async_session_factory() as db:
+                await db.execute(
+                    update(User)
+                    .where(User.email == "admin@univ-annaba.dz")
+                    .values(totp_secret=None, totp_enabled=False)
+                )
+                await db.commit()
+
+            step1 = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "admin@univ-annaba.dz",
+                    "password": "12345678",
+                    "turnstile_token": TEST_TURNSTILE_TOKEN,
+                },
+            )
+            assert step1.status_code == 200
+            step1_data = step1.json()
+            assert step1_data["mfa_required"] is True
+            assert step1_data["mfa_setup_required"] is True
+            mfa_token = step1_data["mfa_token"]
+            assert mfa_token
+
+            setup_res = await client.post(
+                "/api/v1/auth/mfa/setup",
+                headers={"Authorization": f"Bearer {mfa_token}"},
+            )
+            assert setup_res.status_code == 200
+            setup_data = setup_res.json()
+            assert setup_data["otpauth_uri"].startswith("otpauth://totp/")
+            assert len(setup_data["qr_png_base64"]) > 100
+            secret = setup_data["secret"]
+
+            repeat_setup_res = await client.post(
+                "/api/v1/auth/mfa/setup",
+                headers={"Authorization": f"Bearer {mfa_token}"},
+            )
+            assert repeat_setup_res.status_code == 200
+            assert repeat_setup_res.json()["secret"] == secret
+            assert repeat_setup_res.json()["otpauth_uri"] == setup_data["otpauth_uri"]
+
+            live_code = pyotp.TOTP(secret).now()
+            wrong_code = "000000" if live_code != "000000" else "999999"
+            bad_verify = await client.post(
+                "/api/v1/auth/mfa/verify",
+                headers={"Authorization": f"Bearer {mfa_token}"},
+                json={"code": wrong_code},
+            )
+            assert bad_verify.status_code == 401
+
+            good_verify = await client.post(
+                "/api/v1/auth/mfa/verify",
+                headers={"Authorization": f"Bearer {mfa_token}"},
+                json={"code": live_code},
+            )
+            assert good_verify.status_code == 200
+            verify_data = good_verify.json()
+            full_access = verify_data["access_token"]
+            assert full_access
+
+            me_res = await client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {full_access}"},
+            )
+            assert me_res.status_code == 200
+            assert me_res.json()["role"] == "ADMIN"
+            assert me_res.json()["totp_enabled"] is True
+
+            rbac_res = await client.get(
+                "/api/v1/auth/maintenance-access-check",
+                headers={"Authorization": f"Bearer {full_access}"},
+            )
+            assert rbac_res.status_code == 200
+            assert rbac_res.json()["role"] == "ADMIN"
+            elevated_tokens["ADMIN"] = full_access
+
+            for direct_email, expected_role in (
                 ("a3@univ-annaba.dz", "A3"),
                 ("n3@univ-annaba.dz", "N3"),
             ):
-                async with async_session_factory() as db:
-                    await db.execute(
-                        update(User)
-                        .where(User.email == elevated_email)
-                        .values(totp_secret=None, totp_enabled=False)
-                    )
-                    await db.commit()
-
-                step1 = await client.post(
+                direct_res = await client.post(
                     "/api/v1/auth/login",
                     json={
-                        "email": elevated_email,
+                        "email": direct_email,
                         "password": "12345678",
                         "turnstile_token": TEST_TURNSTILE_TOKEN,
                     },
                 )
-                assert step1.status_code == 200
-                step1_data = step1.json()
-                assert step1_data["mfa_required"] is True
-                assert step1_data["mfa_setup_required"] is True
-                mfa_token = step1_data["mfa_token"]
-                assert mfa_token
-
-                setup_res = await client.post(
-                    "/api/v1/auth/mfa/setup",
-                    headers={"Authorization": f"Bearer {mfa_token}"},
-                )
-                assert setup_res.status_code == 200
-                setup_data = setup_res.json()
-                assert setup_data["otpauth_uri"].startswith("otpauth://totp/")
-                assert len(setup_data["qr_png_base64"]) > 100
-                secret = setup_data["secret"]
-
-                repeat_setup_res = await client.post(
-                    "/api/v1/auth/mfa/setup",
-                    headers={"Authorization": f"Bearer {mfa_token}"},
-                )
-                assert repeat_setup_res.status_code == 200
-                assert repeat_setup_res.json()["secret"] == secret
-                assert repeat_setup_res.json()["otpauth_uri"] == setup_data["otpauth_uri"]
-
-                live_code = pyotp.TOTP(secret).now()
-                wrong_code = "000000" if live_code != "000000" else "999999"
-                bad_verify = await client.post(
-                    "/api/v1/auth/mfa/verify",
-                    headers={"Authorization": f"Bearer {mfa_token}"},
-                    json={"code": wrong_code},
-                )
-                assert bad_verify.status_code == 401
-
-                good_verify = await client.post(
-                    "/api/v1/auth/mfa/verify",
-                    headers={"Authorization": f"Bearer {mfa_token}"},
-                    json={"code": live_code},
-                )
-                assert good_verify.status_code == 200
-                verify_data = good_verify.json()
-                full_access = verify_data["access_token"]
+                assert direct_res.status_code == 200
+                direct_data = direct_res.json()
+                assert direct_data["mfa_required"] is False
+                full_access = direct_data["access_token"]
                 assert full_access
-
-                me_res = await client.get(
-                    "/api/v1/auth/me",
-                    headers={"Authorization": f"Bearer {full_access}"},
-                )
-                assert me_res.status_code == 200
-                assert me_res.json()["role"] == expected_role
-                assert me_res.json()["totp_enabled"] is True
-
                 rbac_res = await client.get(
                     "/api/v1/auth/maintenance-access-check",
                     headers={"Authorization": f"Bearer {full_access}"},

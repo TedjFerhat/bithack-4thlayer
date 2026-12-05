@@ -45,6 +45,8 @@ const USAGE_LABELS: Record<Locale, Record<ReservationUsageType, string>> = {
     evenement: "Événement",
     reunion: "Réunion",
     usage_libre: "Usage libre",
+    manifestation: "Manifestation",
+    soutenance: "Soutenance",
   },
   ar: {
     cours_regulier: "درس منتظم",
@@ -52,6 +54,8 @@ const USAGE_LABELS: Record<Locale, Record<ReservationUsageType, string>> = {
     evenement: "تظاهرة",
     reunion: "اجتماع",
     usage_libre: "استخدام حر",
+    manifestation: "تظاهرة كبرى",
+    soutenance: "مناقشة",
   },
   en: {
     cours_regulier: "Regular Class",
@@ -59,6 +63,8 @@ const USAGE_LABELS: Record<Locale, Record<ReservationUsageType, string>> = {
     evenement: "Event",
     reunion: "Meeting",
     usage_libre: "Open Study",
+    manifestation: "Manifestation",
+    soutenance: "Thesis Defense",
   },
 };
 

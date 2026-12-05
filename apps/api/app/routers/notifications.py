@@ -22,6 +22,7 @@ class NotificationOut(BaseModel):
     title: str
     body: str
     metadata: dict[str, Any]
+    target_url: Optional[str] = None
     is_read: bool
     created_at: datetime
 
@@ -36,13 +37,15 @@ class NotificationReadAllResponse(BaseModel):
 
 
 def _to_out(row: Notification) -> NotificationOut:
+    meta = row.metadata_payload or {}
     return NotificationOut(
         id=row.id,
         user_id=row.user_id,
         channel=row.channel,
         title=row.title,
         body=row.body,
-        metadata=row.metadata_payload,
+        metadata=meta,
+        target_url=meta.get("target_url"),
         is_read=row.is_read,
         created_at=row.created_at,
     )

@@ -267,7 +267,7 @@ export function BookingDrawer({
       }
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(err.message);
+        setErrorMsg(err.code ? `[${err.code}] ${err.message}` : err.message);
         if (err.status === 409 && err.alternatives.length > 0) {
           setAlternatives(err.alternatives);
         }

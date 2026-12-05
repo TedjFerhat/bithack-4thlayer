@@ -10,13 +10,20 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import {
+  downloadAttributionsPdfApi,
+  downloadInventoryCsvApi,
+  downloadInventoryPdfApi,
   downloadReportBlobApi,
+  downloadRoomPlanPdfApi,
+  downloadRoomSheetPdfApi,
   getAnnualStateReportApi,
   getHeritageTreeApi,
   getOccupancyReportApi,
+  searchRoomsApi,
   type AnnualStateReportResponse,
   type HeritageUnitNode,
   type OccupancyReportResponse,
+  type RoomOut,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatSpaceType } from "@/lib/formatters";
@@ -72,16 +79,23 @@ export default function ReportsPage() {
   );
   const [tree, setTree] = useState<HeritageUnitNode[]>([]);
   const [annual, setAnnual] = useState<AnnualStateReportResponse | null>(null);
+  const [rooms, setRooms] = useState<RoomOut[]>([]);
+  const [selectedRoomId, setSelectedRoomId] = useState("");
 
   const loadReports = useCallback(async () => {
     if (!allowed) return;
     try {
-      const [occ, heritage] = await Promise.all([
+      const [occ, heritage, roomsRes] = await Promise.all([
         getOccupancyReportApi(month),
         getHeritageTreeApi(),
+        searchRoomsApi({}),
       ]);
       setOccupancy(occ);
       setTree(heritage ?? []);
+      setRooms(roomsRes.data.items);
+      if (!selectedRoomId && roomsRes.data.items.length > 0) {
+        setSelectedRoomId(roomsRes.data.items[0].id);
+      }
       if (canAnnualPdf) {
         const year = Number(month.slice(0, 4)) || 2026;
         const ann = await getAnnualStateReportApi(year);
@@ -198,6 +212,68 @@ export default function ReportsPage() {
         </div>
       </div>
 
+      <section className="lg-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedRoomId}
+            onChange={(e) => setSelectedRoomId(e.target.value)}
+            className="min-h-[36px] rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs"
+          >
+            {rooms.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.code} — {r.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={!selectedRoomId}
+            onClick={() => {
+              const room = rooms.find((r) => r.id === selectedRoomId);
+              if (room) void downloadRoomSheetPdfApi(room.id, room.code);
+            }}
+            className="lg-chip min-h-[36px] rounded-xl px-3 text-xs font-semibold"
+          >
+            D-01 Fiche Salle PDF
+          </button>
+          <button
+            type="button"
+            disabled={!selectedRoomId}
+            onClick={() => {
+              const room = rooms.find((r) => r.id === selectedRoomId);
+              if (room) void downloadRoomPlanPdfApi(room.id, room.code);
+            }}
+            className="lg-chip min-h-[36px] rounded-xl px-3 text-xs font-semibold"
+          >
+            D-02 Planning Hebdo PDF
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void downloadInventoryPdfApi()}
+            className="lg-chip min-h-[36px] rounded-xl px-3 text-xs font-semibold"
+          >
+            D-03 Inventaire PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadInventoryCsvApi()}
+            className="lg-chip min-h-[36px] rounded-xl px-3 text-xs font-semibold"
+          >
+            D-03 Inventaire CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadAttributionsPdfApi("2025-S2")}
+            className="lg-chip min-h-[36px] rounded-xl px-3 text-xs font-semibold"
+          >
+            D-05 Attributions PDF
+          </button>
+        </div>
+      </section>
+
       {occupancy ? (
         <>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -211,18 +287,20 @@ export default function ReportsPage() {
             </div>
             <div className="lg-panel rounded-2xl p-4">
               <p className="text-xs text-[var(--text-muted)]">
-                {t("reportsOccupancyTitle")}
+                Taux Réservé vs Réel (D-04 · RG-11)
               </p>
               <p className="tabular-nums font-display mt-1 text-2xl font-bold text-[var(--ubma-emerald)]">
-                {Number(occupancy.average_occupancy_pct ?? 0).toFixed(1)}%
+                {Number(occupancy.average_occupancy_pct ?? 0).toFixed(1)}% /{" "}
+                {Number(occupancy.real_occupancy_pct ?? occupancy.average_occupancy_pct ?? 0).toFixed(1)}%
               </p>
             </div>
             <div className="lg-panel rounded-2xl p-4">
               <p className="text-xs text-[var(--text-muted)]">
-                Heures réservées
+                Heures réservées / réelles
               </p>
               <p className="tabular-nums font-display mt-1 text-2xl font-bold text-[var(--ubma-blue)]">
-                {Number(totalBookedHours ?? 0).toFixed(1)} h
+                {Number(totalBookedHours ?? 0).toFixed(1)}h /{" "}
+                {Number(occupancy.total_real_occupied_hours ?? totalBookedHours ?? 0).toFixed(1)}h
               </p>
             </div>
             <div className="lg-panel rounded-2xl p-4">

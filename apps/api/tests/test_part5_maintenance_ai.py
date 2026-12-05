@@ -68,7 +68,10 @@ async def _login_with_mfa(
         },
     )
     assert step1.status_code == 200
-    mfa_token = step1.json()["mfa_token"]
+    step1_data = step1.json()
+    if step1_data.get("access_token"):
+        return str(step1_data["access_token"])
+    mfa_token = step1_data["mfa_token"]
     setup = await client.post(
         "/api/v1/auth/mfa/setup",
         headers={"Authorization": f"Bearer {mfa_token}"},

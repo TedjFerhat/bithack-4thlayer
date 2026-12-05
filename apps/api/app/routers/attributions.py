@@ -78,6 +78,19 @@ class PublishAttributionResponse(BaseModel):
     notified_n1_count: int
 
 
+class BulkAttributionRequest(BaseModel):
+    semester: str = Field(pattern=r"^\d{4}-S[12]$")
+    room_ids: list[uuid.UUID] = Field(min_length=1)
+    department_id: Optional[uuid.UUID] = None
+
+
+class BulkAttributionResponse(BaseModel):
+    updated_count: int
+    semester: str
+    department_id: Optional[uuid.UUID] = None
+    notified_n1_count: int = 0
+
+
 def _require_attribution_editor(actor: User) -> None:
     if actor.role in (UserRole.N2, UserRole.N3, UserRole.ADMIN):
         return
@@ -243,6 +256,149 @@ async def copy_previous_semester_attributions(
     )
 
 
+@router.post("/bulk", response_model=BulkAttributionResponse)
+async def bulk_update_attributions(
+    body: BulkAttributionRequest,
+    current_user: User = Depends(
+        require_roles(UserRole.A3, UserRole.N2, UserRole.N3)
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> BulkAttributionResponse:
+    _require_attribution_editor(current_user)
+    rooms_by_id = {
+        r.id: r
+        for r in (
+            await db.execute(select(Room).where(Room.id.in_(body.room_ids)))
+        )
+        .scalars()
+        .all()
+    }
+    existing_attrs = {
+        a.room_id: a
+        for a in (
+            await db.execute(
+                select(RoomAttribution).where(
+                    and_(
+                        RoomAttribution.semester == body.semester,
+                        RoomAttribution.room_id.in_(body.room_ids),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    }
+
+    affected_dept_ids: set[uuid.UUID] = set()
+    if body.department_id is not None:
+        affected_dept_ids.add(body.department_id)
+    updated_count = 0
+    touched_published = False
+
+    for rid in body.room_ids:
+        room = rooms_by_id.get(rid)
+        if room is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "ROOM_NOT_FOUND", "message": "Salle introuvable."},
+            )
+        if room.owner_scope == RoomOwnerScope.RECTORAT and current_user.role not in (
+            UserRole.N3,
+            UserRole.ADMIN,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "RECTORAT_SCOPE_REQUIRED",
+                    "rule_code": "RG-01",
+                    "message": "RG-01 : L'attribution des salles du Rectorat est réservée à N3 / ADMIN.",
+                },
+            )
+        attr = existing_attrs.get(rid)
+        if attr is not None and attr.status == AttributionStatus.PUBLIEE:
+            if current_user.role == UserRole.A3:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "code": "PUBLISHED_ATTRIBUTION_LOCKED",
+                        "message": "Seuls N2, N3 ou ADMIN peuvent modifier une attribution déjà publiée.",
+                    },
+                )
+            touched_published = True
+        if attr is not None and attr.department_id is not None:
+            affected_dept_ids.add(attr.department_id)
+
+        if attr is None:
+            attr = RoomAttribution(
+                room_id=room.id,
+                semester=body.semester,
+                department_id=body.department_id,
+                shared_slots=[],
+                status=AttributionStatus.BROUILLON,
+                attributed_by_id=current_user.id,
+            )
+            db.add(attr)
+        else:
+            attr.department_id = body.department_id
+            if body.department_id is None:
+                attr.shared_slots = []
+            attr.attributed_by_id = current_user.id
+        updated_count += 1
+
+    notified_n1 = 0
+    if touched_published and affected_dept_ids:
+        n1_users = list(
+            (
+                await db.execute(
+                    select(User).where(
+                        and_(
+                            User.is_active.is_(True),
+                            User.role == UserRole.N1,
+                            User.department_id.in_(list(affected_dept_ids)),
+                        )
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        n1_ids = [u.id for u in n1_users]
+        if n1_ids:
+            notified_n1 = len(n1_ids)
+            await create_user_notifications(
+                db,
+                user_ids=n1_ids,
+                title=f"Modification d'attribution publiée — {body.semester}",
+                body=f"{updated_count} salle(s) mise(s) à jour en lot sur le semestre {body.semester} (AT-04).",
+                metadata={
+                    "entity_type": "room_attribution",
+                    "semester": body.semester,
+                    "updated_count": updated_count,
+                },
+            )
+
+    await write_audit_log(
+        db,
+        actor_id=current_user.id,
+        action="attribution.bulk_updated",
+        entity_type="room_attribution",
+        entity_id=current_user.id,
+        payload={
+            "semester": body.semester,
+            "updated_count": updated_count,
+            "department_id": str(body.department_id) if body.department_id else None,
+            "rule_code": "AT-04",
+        },
+    )
+    await db.commit()
+    return BulkAttributionResponse(
+        updated_count=updated_count,
+        semester=body.semester,
+        department_id=body.department_id,
+        notified_n1_count=notified_n1,
+    )
+
+
 @router.put("/{room_id}", response_model=AttributionItemOut)
 async def upsert_room_attribution(
     room_id: uuid.UUID,
@@ -334,12 +490,53 @@ async def upsert_room_attribution(
         )
         db.add(attr)
     else:
+        was_published = attr.status == AttributionStatus.PUBLIEE
+        if was_published and current_user.role == UserRole.A3:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "PUBLISHED_ATTRIBUTION_LOCKED",
+                    "message": "Seuls N2, N3 ou ADMIN peuvent modifier une attribution déjà publiée.",
+                },
+            )
+        old_dept_id = attr.department_id
         attr.department_id = body.department_id
         attr.shared_slots = serialized_slots
         attr.attributed_by_id = current_user.id
-        if attr.status == AttributionStatus.PUBLIEE:
-            attr.status = AttributionStatus.BROUILLON
-            attr.published_at = None
+        if was_published:
+            affected = [d for d in (old_dept_id, body.department_id) if d is not None]
+            if affected:
+                n1_users = list(
+                    (
+                        await db.execute(
+                            select(User).where(
+                                and_(
+                                    User.is_active.is_(True),
+                                    User.role == UserRole.N1,
+                                    User.department_id.in_(affected),
+                                )
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if n1_users:
+                    await create_user_notifications(
+                        db,
+                        user_ids=[u.id for u in n1_users],
+                        title=f"Attribution modifiée — {room.code} ({body.semester})",
+                        body=(
+                            f"La salle {room.code} a été réaffectée"
+                            if body.department_id
+                            else f"La salle {room.code} a été libérée vers Faculté (Non attribuée)"
+                        ),
+                        metadata={
+                            "entity_type": "room_attribution",
+                            "semester": body.semester,
+                            "room_id": str(room.id),
+                        },
+                    )
 
     await db.flush()
     await write_audit_log(

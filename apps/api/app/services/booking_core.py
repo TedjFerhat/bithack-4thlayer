@@ -47,6 +47,7 @@ from app.services.rules_v2 import (
     is_space_type_compatible,
     validate_rg01_rectorat_scope,
     validate_rg02_department_attribution,
+    validate_rg03_decision_authority,
     validate_rg04_academic_calendar,
     validate_rg05_opening_hours,
     validate_rg07_capacity,
@@ -633,6 +634,14 @@ async def decide_reservation_core(
     room = (
         await db.execute(select(Room).where(Room.id == reservation.room_id))
     ).scalar_one()
+
+    await validate_rg03_decision_authority(
+        db,
+        room=room,
+        actor=actor,
+        start_time=reservation.start_time,
+        action=action,
+    )
 
     if action == "refuse":
         if not reason or not reason.strip():

@@ -23,6 +23,8 @@ export type ReservationUsageType =
   | "cours_regulier"
   | "examen"
   | "evenement"
+  | "manifestation"
+  | "soutenance"
   | "reunion"
   | "usage_libre";
 
@@ -41,7 +43,10 @@ export interface UserProfile {
   email: string;
   full_name: string;
   role: UserRole;
+  sub_role?: string | null;
   unit_id: string | null;
+  department_id?: string | null;
+  faculty_id?: string | null;
   totp_enabled: boolean;
 }
 
@@ -49,6 +54,10 @@ export interface AuthTokenResponse {
   mfa_required: boolean;
   mfa_setup_required: boolean;
   mfa_token?: string | null;
+  otpauth_uri?: string | null;
+  qr_code?: string | null;
+  qr_png_base64?: string | null;
+  totp_secret?: string | null;
   access_token?: string | null;
   refresh_token?: string | null;
   token_type: string;
@@ -57,8 +66,10 @@ export interface AuthTokenResponse {
 
 export interface MfaSetupResponse {
   secret: string;
+  totp_secret?: string;
   otpauth_uri: string;
   qr_png_base64: string;
+  qr_code?: string;
 }
 
 export interface PropertyUnitOut {
@@ -79,6 +90,8 @@ export interface RoomOut {
   space_type: RoomSpaceType;
   nominal_capacity: number;
   max_capacity: number;
+  exam_capacity?: number;
+  owner_scope?: string;
   equipment: Record<string, boolean>;
   diploma_programs: string[];
   responsible_user_id: string | null;
@@ -130,6 +143,9 @@ export interface UpcomingReservationSummary {
 export interface RoomDetailOut extends RoomOut {
   building_code: string;
   building_name: string;
+  opening_hours?: Record<string, unknown> | null;
+  inventory_count?: number;
+  maintenance_cost_total?: number | string;
   currently_occupied: boolean;
   upcoming_reservations: UpcomingReservationSummary[];
 }
@@ -162,6 +178,9 @@ export interface ReservationOut {
   rejection_reason?: string | null;
   series_id?: string | null;
   source: string;
+  attendance_opened?: boolean | null;
+  usage_status?: "oui" | "non" | "inconnu";
+  activity_mode?: string | null;
   idempotency_key?: string | null;
   qr_access_token: string;
   validated_by?: string | null;
@@ -261,6 +280,7 @@ export interface NotificationOut {
   title: string;
   body: string;
   metadata: Record<string, unknown>;
+  target_url?: string | null;
   is_read: boolean;
   created_at: string;
 }
@@ -484,6 +504,7 @@ export interface RoomSearchParams {
   space_type?: string;
   building_id?: string;
   min_capacity?: number;
+  capacity_mode?: "normal" | "exam";
   equipment?: EquipmentKey[];
   diploma?: string;
   status?: string;
@@ -498,6 +519,7 @@ export async function searchRoomsApi(params: RoomSearchParams) {
   if (params.min_capacity && params.min_capacity > 0) {
     qs.set("min_capacity", String(params.min_capacity));
   }
+  if (params.capacity_mode) qs.set("capacity_mode", params.capacity_mode);
   if (params.equipment && params.equipment.length > 0) {
     for (const eq of params.equipment) {
       qs.append("equipment", eq);
@@ -794,6 +816,11 @@ export interface MaintenanceTicketOut {
   scheduled_end?: string | null;
   ai_triage_result?: Record<string, unknown> | null;
   exam_escalation_flag: boolean;
+  inventory_item_id?: string | null;
+  due_at?: string;
+  escalation_level?: number;
+  is_blocking?: boolean;
+  is_recurring_alert?: boolean;
   created_at: string;
   updated_at: string;
   timeline: TimelineStepOut[];
@@ -813,7 +840,11 @@ export interface OccupancyReportResponse {
   available_hours_per_room: number;
   total_rooms: number;
   average_occupancy_pct: number;
+  real_occupancy_pct?: number;
   total_booked_hours: number;
+  total_real_occupied_hours?: number;
+  unopened_r2_sessions_count?: number;
+  declared_unused_count?: number;
   rooms: Array<{
     room_id: string;
     room_code: string;
@@ -821,7 +852,9 @@ export interface OccupancyReportResponse {
     space_type: RoomSpaceType;
     status: RoomStatus;
     booked_hours: number;
+    real_occupied_hours?: number;
     occupancy_rate_pct: number;
+    real_occupancy_rate_pct?: number;
     reservations_count: number;
   }>;
   ghost_rooms: Array<{
@@ -1006,7 +1039,8 @@ export async function budgetCheckMaintenanceTicketApi(
 export interface InteropRoomAvailability {
   room_id: string;
   room_code: string;
-  availability: "libre" | "occupe" | "maintenance";
+  availability: "libre" | "occupee" | "occupe" | "maintenance" | "fermee" | "jour_ferie";
+  rule_code?: string | null;
   max_capacity: number;
   conflicts: Array<{
     reservation_id: string;
@@ -1092,4 +1126,380 @@ export async function downloadReportBlobApi(path: string, filename: string) {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+export interface SharedSlotItem {
+  day: "sun" | "mon" | "tue" | "wed" | "thu";
+  start: string;
+  end: string;
+  department_id: string;
+}
+
+export interface AttributionItemOut {
+  room_id: string;
+  room_code: string;
+  room_name: string;
+  building_id: string;
+  building_code: string;
+  building_name: string;
+  space_type: string;
+  nominal_capacity: number;
+  exam_capacity: number;
+  owner_scope: string;
+  semester: string;
+  attribution_id?: string | null;
+  department_id?: string | null;
+  department_name?: string | null;
+  shared_slots: SharedSlotItem[];
+  status: string;
+  published_at?: string | null;
+}
+
+export async function listAttributionsApi(params: {
+  semester?: string;
+  building_id?: string;
+  department_id?: string;
+} = {}) {
+  const qs = new URLSearchParams();
+  if (params.semester) qs.set("semester", params.semester);
+  if (params.building_id) qs.set("building_id", params.building_id);
+  if (params.department_id) qs.set("department_id", params.department_id);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await apiRequest<AttributionItemOut[]>(`/attributions${suffix}`);
+  return res.data;
+}
+
+export async function copyAttributionsApi(
+  source_semester: string,
+  target_semester: string,
+) {
+  const res = await apiRequest<{ copied_count: number; semester: string }>(
+    "/attributions/copy",
+    { method: "POST", body: { source_semester, target_semester } },
+  );
+  return res.data;
+}
+
+export async function upsertAttributionApi(
+  roomId: string,
+  payload: {
+    semester: string;
+    department_id: string | null;
+    shared_slots: SharedSlotItem[];
+  },
+) {
+  const res = await apiRequest<AttributionItemOut>(`/attributions/${roomId}`, {
+    method: "PUT",
+    body: payload,
+  });
+  return res.data;
+}
+
+export async function publishAttributionsApi(semester: string) {
+  const res = await apiRequest<{
+    published_count: number;
+    notified_n1_count: number;
+  }>("/attributions/publish", {
+    method: "POST",
+    body: { semester },
+  });
+  return res.data;
+}
+
+export async function bulkUpdateAttributionsApi(payload: {
+  semester: string;
+  room_ids: string[];
+  department_id: string | null;
+}) {
+  const res = await apiRequest<{
+    updated_count: number;
+    semester: string;
+    department_id: string | null;
+    notified_n1_count: number;
+  }>("/attributions/bulk", {
+    method: "POST",
+    body: payload,
+  });
+  return res.data;
+}
+
+export type InventoryCondition = "neuf" | "bon" | "usure" | "hors_service";
+
+export interface InventoryItemOut {
+  id: string;
+  inventory_number: string;
+  designation: string;
+  category: string;
+  condition: InventoryCondition;
+  room_id: string;
+  room_code: string;
+  entry_date: string;
+}
+
+export interface InventoryMovementOut {
+  id: string;
+  item_id: string;
+  from_room_id?: string | null;
+  from_room_code?: string | null;
+  to_room_id: string;
+  to_room_code: string;
+  moved_by_id: string;
+  reason: string;
+  moved_at: string;
+}
+
+export async function listInventoryApi(params: {
+  room_id?: string;
+  building_id?: string;
+  condition?: InventoryCondition;
+  q?: string;
+  limit?: number;
+} = {}) {
+  const qs = new URLSearchParams();
+  if (params.room_id) qs.set("room_id", params.room_id);
+  if (params.building_id) qs.set("building_id", params.building_id);
+  if (params.condition) qs.set("condition", params.condition);
+  if (params.q) qs.set("q", params.q);
+  if (params.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await apiRequest<InventoryItemOut[]>(`/inventory${suffix}`);
+  return res.data;
+}
+
+export async function createInventoryItemApi(payload: {
+  inventory_number: string;
+  designation: string;
+  category: string;
+  condition: InventoryCondition;
+  room_id: string;
+  entry_date: string;
+}) {
+  const res = await apiRequest<InventoryItemOut>("/inventory", {
+    method: "POST",
+    body: payload,
+  });
+  return res.data;
+}
+
+export async function updateInventoryItemApi(
+  itemId: string,
+  payload: {
+    inventory_number?: string;
+    designation?: string;
+    category?: string;
+    condition?: InventoryCondition;
+    room_id?: string;
+    entry_date?: string;
+    reason?: string;
+  },
+) {
+  const res = await apiRequest<InventoryItemOut>(`/inventory/${itemId}`, {
+    method: "PATCH",
+    body: payload,
+  });
+  return res.data;
+}
+
+export async function deleteInventoryItemApi(itemId: string, reason?: string) {
+  const suffix = reason ? `?reason=${encodeURIComponent(reason)}` : "";
+  const res = await apiRequest<{
+    deleted: boolean;
+    id: string;
+    inventory_number: string;
+  }>(`/inventory/${itemId}${suffix}`, {
+    method: "DELETE",
+  });
+  return res.data;
+}
+
+export async function moveInventoryItemApi(
+  itemId: string,
+  payload: { to_room_id: string; reason: string },
+) {
+  const res = await apiRequest<{ item: InventoryItemOut; movement_id: string }>(
+    `/inventory/${itemId}/move`,
+    { method: "POST", body: payload },
+  );
+  return res.data;
+}
+
+export async function listInventoryMovementsApi(itemId: string) {
+  const res = await apiRequest<InventoryMovementOut[]>(
+    `/inventory/${itemId}/movements`,
+  );
+  return res.data;
+}
+
+export interface AdvanceClockResponse {
+  effective_now: string;
+  total_offset_hours: number;
+  escalated_level_1: string[];
+  escalated_level_2: string[];
+  pending_48h_reminders_sent: number;
+  emails_dispatched: number;
+}
+
+export async function advanceMaintenanceClockApi(hours: number) {
+  const res = await apiRequest<AdvanceClockResponse>(
+    "/maintenance/advance-clock",
+    { method: "POST", body: { hours } },
+  );
+  return res.data;
+}
+
+export async function declareReservationUsageApi(
+  reservationId: string,
+  payload: { usage_status: "oui" | "non"; attendance_opened?: boolean },
+) {
+  const res = await apiRequest<ReservationOut>(
+    `/reservations/${reservationId}/declare-usage`,
+    { method: "PATCH", body: payload },
+  );
+  return res.data;
+}
+
+export interface AccessibleRoomOut {
+  room_id: string;
+  room_code: string;
+  room_name: string;
+  space_type: RoomSpaceType;
+  nominal_capacity: number;
+  max_capacity: number;
+  exam_capacity: number;
+  access_mode: "exclusive" | "shared";
+  shared_slots: SharedSlotItem[];
+}
+
+export async function interopAccessibleRoomsApi(
+  departmentId: string,
+  semester = "2026-S1",
+) {
+  const res = await apiRequest<AccessibleRoomOut[]>(
+    `/interop/accessible-rooms?department_id=${encodeURIComponent(departmentId)}&semester=${encodeURIComponent(semester)}`,
+  );
+  return res.data;
+}
+
+export interface InteropSeriesResponse {
+  series_id: string;
+  idempotent_replay: boolean;
+  created: ReservationOut[];
+  skipped_holidays: Array<{ date: string; label: string; rule_code: string }>;
+  conflicts: RecurringConflictOut[];
+}
+
+export async function interopSeriesApi(
+  payload: {
+    room_id: string;
+    department_id?: string;
+    semester?: string;
+    motif: string;
+    usage_type: ReservationUsageType;
+    activity_mode?: string;
+    headcount: number;
+    required_equipment: Record<string, boolean>;
+    start_date: string;
+    end_date: string;
+    days_of_week: number[];
+    start_clock: string;
+    end_clock: string;
+    tz_offset_minutes: number;
+  },
+  idempotencyKey: string,
+) {
+  return apiRequest<InteropSeriesResponse>("/interop/series", {
+    method: "POST",
+    body: payload,
+    idempotencyKey,
+  });
+}
+
+export interface DashboardSummaryResponse {
+  dashboard_code: "TB-01" | "TB-02" | "TB-03" | "TB-04" | "TB-PUBLIC";
+  role: UserRole;
+  sub_role?: string | null;
+  effective_now: string;
+  metrics: Record<string, unknown>;
+}
+
+export interface DashboardBlocRow {
+  building_id: string;
+  building_code: string;
+  building_name: string;
+  surface_m2: number;
+  construction_year: number | null;
+  floors_count: number;
+  condition_state: string;
+  opening_hours: string;
+  rooms_count: number;
+  rooms_total: number;
+  rooms_available: number;
+  rooms_maintenance: number;
+  nominal_capacity_total: number;
+  exam_capacity_total: number;
+  reserved_hours: number;
+  real_occupied_hours: number;
+  reserved_pct: number;
+  real_pct: number;
+  inventory_items_count: number;
+  open_tickets_count: number;
+  overdue_tickets_count: number;
+  maintenance_cost_dzd: number;
+}
+
+export interface DashboardBlocsResponse {
+  role: UserRole;
+  effective_now: string;
+  blocs: DashboardBlocRow[];
+  shared_amphis: Array<{
+    room_id: string;
+    room_code: string;
+    room_name: string;
+    building_code: string;
+    slots: SharedSlotItem[];
+  }>;
+}
+
+export async function getDashboardSummaryApi() {
+  const res = await apiRequest<DashboardSummaryResponse>("/dashboards/summary");
+  return res.data;
+}
+
+export async function getDashboardBlocsApi() {
+  const res = await apiRequest<DashboardBlocsResponse>("/dashboards/blocs");
+  return res.data;
+}
+
+export async function downloadRoomSheetPdfApi(roomId: string, roomCode: string) {
+  return downloadReportBlobApi(
+    `/reports/room-sheet/${roomId}.pdf`,
+    `fiche-salle-${roomCode}.pdf`,
+  );
+}
+
+export async function downloadRoomPlanPdfApi(
+  roomId: string,
+  roomCode: string,
+  weekStart?: string,
+) {
+  const suffix = weekStart ? `?week_start=${encodeURIComponent(weekStart)}` : "";
+  return downloadReportBlobApi(
+    `/reports/room-plan/${roomId}.pdf${suffix}`,
+    `planning-${roomCode}.pdf`,
+  );
+}
+
+export async function downloadInventoryPdfApi() {
+  return downloadReportBlobApi("/reports/inventory.pdf", "inventaire-r7.pdf");
+}
+
+export async function downloadInventoryCsvApi() {
+  return downloadReportBlobApi("/reports/inventory.csv", "inventaire-r7.csv");
+}
+
+export async function downloadAttributionsPdfApi(semester = "2026-S1") {
+  return downloadReportBlobApi(
+    `/reports/attributions.pdf?semester=${encodeURIComponent(semester)}`,
+    `attributions-${semester}.pdf`,
+  );
 }

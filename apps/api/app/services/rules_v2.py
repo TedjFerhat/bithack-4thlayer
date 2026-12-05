@@ -394,3 +394,132 @@ def validate_rg10_advance_window(
                 "message": "RG-10 : Les réservations UI doivent être soumises entre 24 heures et 90 jours à l'avance.",
             },
         )
+
+
+async def validate_rg03_decision_authority(
+    db: AsyncSession,
+    *,
+    room: Room,
+    actor: User,
+    start_time: datetime,
+    action: str,
+) -> None:
+    if action == "cancel":
+        return
+    if actor.role == UserRole.ADMIN:
+        return
+    if room.owner_scope == RoomOwnerScope.RECTORAT:
+        if actor.role != UserRole.N3:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "RG03_RECTORAT_VALIDATION_REQUIRED",
+                    "rule_code": "RG-03",
+                    "message": "RG-03 : La validation des salles centrales du Rectorat est réservée à N3.",
+                },
+            )
+        return
+
+    local_date = to_algiers(start_time).date()
+    semester = _semester_for_date(local_date)
+    attr = (
+        await db.execute(
+            select(RoomAttribution).where(
+                and_(
+                    RoomAttribution.room_id == room.id,
+                    RoomAttribution.semester == semester,
+                    RoomAttribution.status == AttributionStatus.PUBLIEE,
+                )
+            )
+        )
+    ).scalar_one_or_none()
+
+    if actor.role == UserRole.N2:
+        return
+
+    if attr is not None:
+        if attr.department_id is not None:
+            if (
+                actor.role == UserRole.N1
+                and actor.department_id == attr.department_id
+            ):
+                return
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "RG03_DEPARTMENT_VALIDATOR_REQUIRED",
+                    "rule_code": "RG-03",
+                    "message": "RG-03 : Cette salle attribuée doit être validée par le chef du département attributaire (N1) ou N2.",
+                },
+            )
+        if attr.shared_slots:
+            dept_str = str(actor.department_id) if actor.department_id else ""
+            if actor.role == UserRole.N1 and any(
+                s.get("department_id") == dept_str for s in attr.shared_slots
+            ):
+                return
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "RG03_SHARED_AMPHI_VALIDATOR_REQUIRED",
+                    "rule_code": "RG-03",
+                    "message": "RG-03 : Cet amphi partagé relève des départements attributaires (N1) ou de la faculté (N2).",
+                },
+            )
+
+    if actor.role == UserRole.A3:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "code": "RG03_FACULTY_MANAGER_REQUIRED",
+            "rule_code": "RG-03",
+            "message": "RG-03 : Une salle de faculté non attribuée doit être validée par le gestionnaire de salles (A3) ou N2.",
+        },
+    )
+
+
+async def validate_at02_shared_amphi_slot(
+    db: AsyncSession,
+    *,
+    room: Room,
+    department_id: uuid.UUID,
+    start_time: datetime,
+    end_time: datetime,
+    semester: Optional[str] = None,
+) -> Optional[str]:
+    local_start = to_algiers(start_time)
+    local_end = to_algiers(end_time)
+    eff_semester = semester or _semester_for_date(local_start.date())
+    attr = (
+        await db.execute(
+            select(RoomAttribution).where(
+                and_(
+                    RoomAttribution.room_id == room.id,
+                    RoomAttribution.semester == eff_semester,
+                    RoomAttribution.status == AttributionStatus.PUBLIEE,
+                )
+            )
+        )
+    ).scalar_one_or_none()
+    if attr is None:
+        return None
+    if attr.department_id is not None:
+        if attr.department_id != department_id:
+            return "AT-01 / RG-02 : Salle attribuée à un autre département pour ce semestre."
+        return None
+    if attr.shared_slots:
+        day_key = WEEKDAY_KEYS[local_start.weekday()]
+        req_start = local_start.strftime("%H:%M")
+        req_end = local_end.strftime("%H:%M")
+        dept_str = str(department_id)
+        allowed = any(
+            slot.get("department_id") == dept_str
+            and slot.get("day") == day_key
+            and slot.get("start", "00:00") <= req_start
+            and req_end <= slot.get("end", "23:59")
+            for slot in attr.shared_slots
+        )
+        if not allowed:
+            return f"AT-02 : Créneau ({day_key} {req_start}-{req_end}) réservé à un autre département sur cet amphi partagé."
+    return None

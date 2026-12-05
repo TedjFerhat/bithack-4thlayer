@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Accessibility,
+  ArrowLeft,
   Monitor,
   Network,
   Projector,
@@ -44,6 +46,7 @@ const EQUIPMENT_ICONS: {
 
 export default function CampusMobilePage() {
   const { t, locale, setLocale } = useI18n();
+  const router = useRouter();
 
   const [allRooms, setAllRooms] = useState<PublicCampusRoomOut[]>([]);
   const [query, setQuery] = useState("");
@@ -175,6 +178,22 @@ export default function CampusMobilePage() {
         className="pointer-events-none absolute inset-x-3 top-3 z-30 mx-auto max-w-xl space-y-2"
       >
         <div className="lg-modal pointer-events-auto flex items-center gap-2 rounded-2xl px-3 py-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== "undefined" && window.history.length > 1) {
+                router.back();
+              } else {
+                router.push("/map");
+              }
+            }}
+            aria-label="Retour"
+            title="Retour"
+            className="lg-chip flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition hover:border-[var(--ubma-emerald)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+
           <img
             src="/ubmasys-logo.png"
             alt="UBMAsys"

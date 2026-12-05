@@ -13,28 +13,36 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  Clock,
   Coins,
+  Flame,
   Plus,
+  Search,
+  ShieldAlert,
   Sparkles,
   Wrench,
   X,
 } from "lucide-react";
 import { useWorkspace } from "@/components/shell/workspace-context";
 import {
+  advanceMaintenanceClockApi,
   ApiError,
   budgetCheckMaintenanceTicketApi,
   createMaintenanceTicketApi,
   getMaintenanceTicketApi,
+  listInventoryApi,
   listMaintenanceTicketsApi,
   planMaintenanceTicketApi,
   progressMaintenanceTicketApi,
+  type AdvanceClockResponse,
+  type InventoryItemOut,
   type MaintenanceProviderType,
   type MaintenanceTicketOut,
   type MaintenanceUrgency,
   type VisionTriageResponse,
   visionTriageApi,
 } from "@/lib/api";
-import { isGovernanceRole, useAuth } from "@/lib/auth";
+import { useAuth } from "@/lib/auth";
 import { formatMaintenanceStatus, formatUrgency } from "@/lib/formatters";
 import { useI18n } from "@/lib/i18n";
 
@@ -53,14 +61,27 @@ function MaintenanceInner() {
   const searchParams = useSearchParams();
   const prefillRoomId = searchParams.get("room") ?? "";
 
-  const canManage = isGovernanceRole(user?.role);
+  const canManage =
+    user?.role === "ADMIN" ||
+    user?.role === "N2" ||
+    user?.role === "N3" ||
+    (user?.role === "A3" && user?.sub_role === "responsable_maintenance");
+  const canUpdateProgress =
+    canManage ||
+    (user?.role === "A3" && user?.sub_role === "agent_maintenance");
 
   const [tickets, setTickets] = useState<MaintenanceTicketOut[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [urgencyFilter, setUrgencyFilter] = useState("");
   const [selectedTicket, setSelectedTicket] =
     useState<MaintenanceTicketOut | null>(null);
   const [declareOpen, setDeclareOpen] = useState(Boolean(prefillRoomId));
 
   const [roomId, setRoomId] = useState(prefillRoomId);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItemOut[]>([]);
+  const [inventoryItemId, setInventoryItemId] = useState("");
+  const [isBlocking, setIsBlocking] = useState(false);
   const [description, setDescription] = useState("");
   const [urgency, setUrgency] = useState<MaintenanceUrgency>("moyenne");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
@@ -69,6 +90,8 @@ function MaintenanceInner() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [receiptMsg, setReceiptMsg] = useState<string | null>(null);
+  const [clockBusy, setClockBusy] = useState(false);
+  const [clockResult, setClockResult] = useState<AdvanceClockResponse | null>(null);
 
   const [planProvider, setPlanProvider] =
     useState<MaintenanceProviderType>("interne");
@@ -88,6 +111,27 @@ function MaintenanceInner() {
     }
     return map;
   }, [cachedRooms]);
+
+  const filteredTickets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return tickets.filter((tk) => {
+      if (statusFilter && tk.status !== statusFilter) return false;
+      if (urgencyFilter && tk.urgency !== urgencyFilter) return false;
+      if (!q) return true;
+      const roomLabel = (roomCodeMap.get(tk.room_id) ?? "").toLowerCase();
+      return (
+        tk.ticket_number.toLowerCase().includes(q) ||
+        roomLabel.includes(q) ||
+        String(tk.ai_triage_result?.fault_category ?? "")
+          .toLowerCase()
+          .includes(q) ||
+        (tk.provider_name ?? "").toLowerCase().includes(q) ||
+        tk.description.toLowerCase().includes(q) ||
+        tk.status.toLowerCase().includes(q) ||
+        formatMaintenanceStatus(tk.status, locale).toLowerCase().includes(q)
+      );
+    });
+  }, [tickets, searchQuery, statusFilter, urgencyFilter, roomCodeMap, locale]);
 
   const loadTickets = useCallback(async () => {
     try {
@@ -111,6 +155,42 @@ function MaintenanceInner() {
       });
     }
   }, [roomId, cachedRooms, prefillRoomId]);
+
+  useEffect(() => {
+    if (!roomId) {
+      setInventoryItems([]);
+      setInventoryItemId("");
+      return;
+    }
+    let active = true;
+    listInventoryApi({ room_id: roomId, limit: 100 })
+      .then((items) => {
+        if (!active) return;
+        setInventoryItems(items);
+        setInventoryItemId("");
+      })
+      .catch(() => {
+        if (!active) return;
+        setInventoryItems([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [roomId]);
+
+  async function handleAdvanceClock(hours: number) {
+    setClockBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await advanceMaintenanceClockApi(hours);
+      setClockResult(res);
+      await loadTickets();
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : "Erreur horloge SLA.");
+    } finally {
+      setClockBusy(false);
+    }
+  }
 
   async function handleAnalyzeAi() {
     if (!roomId) return;
@@ -142,6 +222,8 @@ function MaintenanceInner() {
       form.append("room_id", roomId);
       form.append("description", description.trim());
       form.append("urgency", urgency);
+      form.append("is_blocking", isBlocking ? "true" : "false");
+      if (inventoryItemId) form.append("inventory_item_id", inventoryItemId);
       if (photoFile) form.append("photo", photoFile);
       if (triage) {
         form.append("ai_triage_result", JSON.stringify(triage));
@@ -153,9 +235,11 @@ function MaintenanceInner() {
       setReceiptMsg(created.receipt_reference);
       setDeclareOpen(false);
       setDescription("");
+      setInventoryItemId("");
+      setIsBlocking(false);
       setPhotoFile(null);
       setTriage(null);
-      await loadTickets();
+      await Promise.all([loadTickets(), refreshWorkspaceRooms()]);
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : "Erreur déclaration.");
     } finally {
@@ -253,6 +337,95 @@ function MaintenanceInner() {
         </button>
       </div>
 
+      {canManage ? (
+        <section className="lg-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Clock className="h-4 w-4 text-[var(--ubma-gold)]" />
+            <span className="text-xs font-semibold text-[var(--text-primary)]">
+              Avancer l&apos;horloge SLA (MA-06)
+            </span>
+            {[24, 72, 168].map((h) => (
+              <button
+                key={h}
+                type="button"
+                disabled={clockBusy}
+                onClick={() => handleAdvanceClock(h)}
+                className="min-h-[34px] rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--ubma-gold)] disabled:opacity-50"
+              >
+                +{h}h
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={clockBusy}
+              onClick={() => handleAdvanceClock(0)}
+              className="min-h-[34px] rounded-xl border border-[var(--glass-border-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-50"
+            >
+              Reset 0h
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            {clockResult ? (
+              <span className="tabular-nums font-mono text-[var(--ubma-gold)]">
+                +{clockResult.total_offset_hours}h · L1: {clockResult.escalated_level_1.length} · L2:{" "}
+                {clockResult.escalated_level_2.length}
+              </span>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="lg-panel flex flex-wrap items-center gap-3 rounded-2xl p-3.5">
+        <div className="relative min-w-[240px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 start-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Rechercher par n° ticket, salle (H01, J01, Amphi 01), catégorie, description ou statut..."
+            className="min-h-[40px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-white ps-9 pe-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--ubma-emerald)]"
+          />
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="min-h-[40px] rounded-xl border border-[var(--glass-border-subtle)] bg-white px-3 text-xs text-[var(--text-primary)]"
+        >
+          <option value="">Tous les statuts</option>
+          <option value="declare">Déclaré</option>
+          <option value="planifie">Planifié</option>
+          <option value="en_cours">En cours</option>
+          <option value="resolu">Résolu</option>
+          <option value="cloture">Clôturé</option>
+        </select>
+        <select
+          value={urgencyFilter}
+          onChange={(e) => setUrgencyFilter(e.target.value)}
+          className="min-h-[40px] rounded-xl border border-[var(--glass-border-subtle)] bg-white px-3 text-xs text-[var(--text-primary)]"
+        >
+          <option value="">Toutes urgences</option>
+          <option value="critique">Critique</option>
+          <option value="urgent">Urgent</option>
+          <option value="haute">Haute</option>
+          <option value="moyenne">Moyenne</option>
+          <option value="basse">Basse</option>
+        </select>
+        {searchQuery || statusFilter || urgencyFilter ? (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery("");
+              setStatusFilter("");
+              setUrgencyFilter("");
+            }}
+            className="min-h-[40px] rounded-xl border border-[var(--glass-border-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            Réinitialiser
+          </button>
+        ) : null}
+      </section>
+
       {receiptMsg ? (
         <div className="flex items-center justify-between rounded-2xl border border-[var(--ubma-emerald)] bg-[var(--ubma-emerald-soft)] px-4 py-3 text-xs font-semibold text-[var(--ubma-emerald)]">
           <span className="inline-flex items-center gap-2">
@@ -265,13 +438,13 @@ function MaintenanceInner() {
         </div>
       ) : null}
 
-      {tickets.length === 0 ? (
+      {filteredTickets.length === 0 ? (
         <div className="lg-panel rounded-2xl p-10 text-center text-sm text-[var(--text-muted)]">
           {t("maintNoTickets")}
         </div>
       ) : (
         <div className="lg-panel divide-y divide-[var(--glass-border-subtle)] overflow-hidden rounded-2xl">
-          {tickets.map((tk) => (
+          {filteredTickets.map((tk) => (
             <button
               key={tk.id}
               type="button"
@@ -298,6 +471,28 @@ function MaintenanceInner() {
                   {tk.exam_escalation_flag ? (
                     <span className="rounded bg-[var(--ubma-crimson-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ubma-crimson)]">
                       Examen ≤ 4h
+                    </span>
+                  ) : null}
+                  {tk.is_blocking ? (
+                    <span className="inline-flex items-center gap-1 rounded bg-[var(--ubma-crimson-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ubma-crimson)]">
+                      <ShieldAlert className="h-3 w-3" />
+                      BLOQUANT (RG-14)
+                    </span>
+                  ) : null}
+                  {tk.is_recurring_alert ? (
+                    <span className="inline-flex items-center gap-1 rounded bg-[var(--ubma-crimson-strong)] px-2 py-0.5 text-[10px] font-semibold text-white">
+                      <Flame className="h-3 w-3" />
+                      Panne récurrente (3+ en 30j)
+                    </span>
+                  ) : null}
+                  {(tk.escalation_level ?? 0) > 0 ? (
+                    <span className="rounded bg-[var(--ubma-gold-strong)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                      Escalade N{tk.escalation_level}
+                    </span>
+                  ) : null}
+                  {tk.due_at ? (
+                    <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+                      SLA: {tk.due_at.slice(0, 16).replace("T", " ")}
                     </span>
                   ) : null}
                 </div>
@@ -451,6 +646,34 @@ function MaintenanceInner() {
                 </select>
               </div>
 
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                  Bien d&apos;inventaire (R7 · optionnel)
+                </label>
+                <select
+                  value={inventoryItemId}
+                  onChange={(e) => setInventoryItemId(e.target.value)}
+                  className="min-h-[42px] w-full rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs text-[var(--text-primary)]"
+                >
+                  <option value="">Aucun bien spécifique</option>
+                  {inventoryItems.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.inventory_number} · {item.designation} ({item.condition})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2.5 rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-xs font-medium text-[var(--text-primary)]">
+                <input
+                  type="checkbox"
+                  checked={isBlocking}
+                  onChange={(e) => setIsBlocking(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--ubma-crimson)]"
+                />
+                <span>Intervention bloquante — interdit toute réservation (RG-14)</span>
+              </label>
+
               {errorMsg ? (
                 <p className="rounded-xl bg-[var(--ubma-crimson-soft)] px-3 py-2 text-xs text-[var(--ubma-crimson)]">
                   {errorMsg}
@@ -514,57 +737,61 @@ function MaintenanceInner() {
               })}
             </div>
 
-            {canManage ? (
+            {canUpdateProgress ? (
               <div className="space-y-4 border-t border-[var(--glass-border-subtle)] pt-4">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <select
-                    value={planProvider}
-                    onChange={(e) =>
-                      setPlanProvider(e.target.value as MaintenanceProviderType)
-                    }
-                    className="min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs"
-                  >
-                    <option value="interne">Interne</option>
-                    <option value="externe">Externe</option>
-                  </select>
-                  <input
-                    type="text"
-                    value={planProviderName}
-                    onChange={(e) => setPlanProviderName(e.target.value)}
-                    placeholder="Prestataire"
-                    className="min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-transparent px-2.5 text-xs"
-                  />
-                  <input
-                    type="number"
-                    value={planQuote}
-                    onChange={(e) => setPlanQuote(e.target.value)}
-                    placeholder="Devis DZD"
-                    className="tabular-nums min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-transparent px-2.5 text-xs"
-                  />
-                </div>
+                {canManage ? (
+                  <>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <select
+                        value={planProvider}
+                        onChange={(e) =>
+                          setPlanProvider(e.target.value as MaintenanceProviderType)
+                        }
+                        className="min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs"
+                      >
+                        <option value="interne">Interne</option>
+                        <option value="externe">Externe</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={planProviderName}
+                        onChange={(e) => setPlanProviderName(e.target.value)}
+                        placeholder="Prestataire"
+                        className="min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-transparent px-2.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        value={planQuote}
+                        onChange={(e) => setPlanQuote(e.target.value)}
+                        placeholder="Devis DZD"
+                        className="tabular-nums min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-transparent px-2.5 text-xs"
+                      />
+                    </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={handlePlan}
-                    className="min-h-[38px] rounded-xl bg-[var(--ubma-blue-strong)] px-3.5 text-xs font-semibold text-white"
-                  >
-                    {t("maintPlanBtn")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={handleBudgetCheck}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--ubma-gold-strong)] px-3.5 text-xs font-semibold text-white"
-                  >
-                    <Coins className="h-3.5 w-3.5" />
-                    {t("maintBudgetBtn")}
-                    {selectedTicket.r7_budget_status
-                      ? ` (${selectedTicket.r7_budget_status})`
-                      : ""}
-                  </button>
-                </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={handlePlan}
+                        className="min-h-[38px] rounded-xl bg-[var(--ubma-blue-strong)] px-3.5 text-xs font-semibold text-white"
+                      >
+                        {t("maintPlanBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={handleBudgetCheck}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--ubma-gold-strong)] px-3.5 text-xs font-semibold text-white"
+                      >
+                        <Coins className="h-3.5 w-3.5" />
+                        {t("maintBudgetBtn")}
+                        {selectedTicket.r7_budget_status
+                          ? ` (${selectedTicket.r7_budget_status})`
+                          : ""}
+                      </button>
+                    </div>
+                  </>
+                ) : null}
 
                 <div className="grid grid-cols-1 items-center gap-2 border-t border-[var(--glass-border-subtle)] pt-3 sm:grid-cols-4">
                   <select

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -17,6 +17,7 @@ from app.core.security import (
 )
 from app.db import get_db
 from app.models import (
+    InventoryItem,
     MaintenanceStatus,
     MaintenanceTicket,
     MaintenanceUrgency,
@@ -92,6 +93,8 @@ class RoomOut(BaseModel):
     space_type: RoomSpaceType
     nominal_capacity: int
     max_capacity: int
+    exam_capacity: int = 1
+    owner_scope: str = "faculte"
     equipment: dict[str, bool]
     diploma_programs: list[str] = Field(default_factory=list)
     responsible_user_id: Optional[uuid.UUID]
@@ -118,6 +121,9 @@ class UpcomingReservationSummary(BaseModel):
 class RoomDetailOut(RoomOut):
     building_code: str
     building_name: str
+    opening_hours: Optional[dict[str, Any]] = None
+    inventory_count: int = 0
+    maintenance_cost_total: Decimal = Decimal("0")
     currently_occupied: bool
     upcoming_reservations: list[UpcomingReservationSummary]
 
@@ -191,6 +197,8 @@ def _to_room_out(room: Room) -> RoomOut:
         space_type=room.space_type,
         nominal_capacity=room.nominal_capacity,
         max_capacity=room.max_capacity,
+        exam_capacity=room.exam_capacity,
+        owner_scope=room.owner_scope.value,
         equipment=eq_flags,
         diploma_programs=diplomas,
         responsible_user_id=room.responsible_user_id,
@@ -299,6 +307,7 @@ async def search_rooms(
     building_id: Optional[uuid.UUID] = None,
     unit_id: Optional[uuid.UUID] = None,
     min_capacity: Optional[int] = Query(default=None, ge=1),
+    capacity_mode: Literal["normal", "exam"] = "normal",
     equipment: Optional[list[str]] = Query(default=None),
     diploma: Optional[str] = None,
     status_filter: Optional[RoomStatus] = Query(default=None, alias="status"),
@@ -338,6 +347,7 @@ async def search_rooms(
         "building_id": str(building_id) if building_id else None,
         "unit_id": str(unit_id) if unit_id else None,
         "min_capacity": min_capacity,
+        "capacity_mode": capacity_mode,
         "equipment": sorted(eq_filter.keys()),
         "diploma": diploma_filter,
         "status": status_filter.value if status_filter else None,
@@ -373,7 +383,10 @@ async def search_rooms(
             )
         )
     if min_capacity is not None:
-        conditions.append(Room.max_capacity >= min_capacity)
+        if capacity_mode == "exam":
+            conditions.append(Room.exam_capacity >= min_capacity)
+        else:
+            conditions.append(Room.max_capacity >= min_capacity)
     if eq_filter:
         conditions.append(Room.equipment.cast(JSONB).contains(eq_filter))
     if diploma_filter:
@@ -720,10 +733,33 @@ async def get_room_detail(
         and item.start_time <= now < item.end_time
         for item in upcoming
     )
+    inv_count = int(
+        (
+            await db.scalar(
+                select(func.count(InventoryItem.id)).where(
+                    InventoryItem.room_id == room.id
+                )
+            )
+        )
+        or 0
+    )
+    maint_rows = (
+        await db.execute(
+            select(MaintenanceTicket).where(
+                MaintenanceTicket.room_id == room.id
+            )
+        )
+    ).scalars().all()
+    maint_total = sum(
+        (t.final_cost or t.quote_amount or Decimal("0")) for t in maint_rows
+    )
     return RoomDetailOut(
         **_to_room_out(room).model_dump(),
         building_code=building.code,
         building_name=building.name,
+        opening_hours=building.opening_hours,
+        inventory_count=inv_count,
+        maintenance_cost_total=maint_total,
         currently_occupied=occupied,
         upcoming_reservations=[
             UpcomingReservationSummary(

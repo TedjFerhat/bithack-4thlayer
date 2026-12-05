@@ -74,6 +74,10 @@ class AuthTokenResponse(BaseModel):
     mfa_required: bool
     mfa_setup_required: bool
     mfa_token: Optional[str] = None
+    otpauth_uri: Optional[str] = None
+    qr_code: Optional[str] = None
+    qr_png_base64: Optional[str] = None
+    totp_secret: Optional[str] = None
     access_token: Optional[str] = None
     refresh_token: Optional[str] = None
     token_type: str = "bearer"
@@ -82,8 +86,10 @@ class AuthTokenResponse(BaseModel):
 
 class MfaSetupResponse(BaseModel):
     secret: str
+    totp_secret: str
     otpauth_uri: str
     qr_png_base64: str
+    qr_code: str
 
 
 def _to_profile(user: User) -> UserProfile:
@@ -254,9 +260,21 @@ async def login(
             },
         )
 
-    requires_mfa = user.role in ELEVATED_MFA_ROLES or user.totp_enabled
+    requires_mfa = user.role == UserRole.ADMIN
     if requires_mfa:
+        if not user.totp_secret:
+            user.totp_secret = generate_totp_secret()
+            await write_audit_log(
+                db,
+                actor_id=user.id,
+                action="auth.mfa_setup",
+                entity_type="user",
+                entity_id=user.id,
+                payload={"role": user.role.value},
+            )
         mfa_token = create_mfa_challenge_token(user.id, user.role)
+        otpauth_uri = build_totp_provisioning_uri(user.totp_secret, user.email)
+        qr_b64 = render_qr_png_base64(otpauth_uri)
         await write_audit_log(
             db,
             actor_id=user.id,
@@ -273,6 +291,10 @@ async def login(
             mfa_required=True,
             mfa_setup_required=not user.totp_enabled,
             mfa_token=mfa_token,
+            otpauth_uri=otpauth_uri,
+            qr_code=qr_b64,
+            qr_png_base64=qr_b64,
+            totp_secret=user.totp_secret,
         )
 
     access_token = create_access_token(user.id, user.role, mfa_verified=False)
@@ -301,15 +323,6 @@ async def setup_mfa(
     user: User = Depends(get_mfa_principal),
     db: AsyncSession = Depends(get_db),
 ) -> MfaSetupResponse:
-    if user.totp_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "MFA_ALREADY_ENABLED",
-                "message": "La double authentification TOTP est déjà activée.",
-            },
-        )
-
     reused_pending_secret = bool(user.totp_secret)
     secret = user.totp_secret if user.totp_secret else generate_totp_secret()
     otpauth_uri = build_totp_provisioning_uri(secret, user.email)
@@ -329,8 +342,10 @@ async def setup_mfa(
 
     return MfaSetupResponse(
         secret=secret,
+        totp_secret=secret,
         otpauth_uri=otpauth_uri,
         qr_png_base64=qr_png_base64,
+        qr_code=qr_png_base64,
     )
 
 

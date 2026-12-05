@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Compass, Gauge, Plus, QrCode } from "lucide-react";
+import { Compass, Gauge, Plus, QrCode, Sparkles } from "lucide-react";
 import { BlocRoomDrawer } from "@/components/map/bloc-room-drawer";
 import { CampusMapbox } from "@/components/map/campus-mapbox";
 import { RoomFormModal } from "@/components/map/room-form-modal";
@@ -22,6 +22,7 @@ export default function CampusMapPage() {
   const { t, locale } = useI18n();
   const {
     openBookingDrawer,
+    openCopilot,
     refreshWorkspaceRooms,
     bookingVersion,
   } = useWorkspace();
@@ -154,6 +155,14 @@ export default function CampusMapPage() {
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openCopilot}
+            className="lg-panel inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold text-[var(--ubma-emerald)] transition hover:border-[var(--ubma-emerald)]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Recherche IA</span>
+          </button>
           <button
             type="button"
             onClick={openMobileCampusQr}

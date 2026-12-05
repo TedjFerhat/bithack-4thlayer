@@ -116,6 +116,18 @@ async def create_reservation(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
+    if current_user.role == UserRole.A1 or (
+        current_user.role == UserRole.A3
+        and current_user.sub_role in {"responsable_maintenance", "agent_maintenance"}
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "RG09_ROLE_FORBIDDEN",
+                "rule_code": "RG-09",
+                "message": "Votre profil n'est pas autorisé à réserver une salle.",
+            },
+        )
     http_status, outcome = await create_reservation_core(
         db,
         actor=current_user,
@@ -293,6 +305,18 @@ async def decide_reservation(
     ),
     db: AsyncSession = Depends(get_db),
 ) -> ReservationOut:
+    if (
+        current_user.role == UserRole.A3
+        and current_user.sub_role in {"responsable_maintenance", "agent_maintenance"}
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "RG03_MAINTENANCE_FORBIDDEN",
+                "rule_code": "RG-03",
+                "message": "Les profils maintenance ne peuvent pas valider de réservation.",
+            },
+        )
     return await decide_reservation_core(
         db,
         actor=current_user,

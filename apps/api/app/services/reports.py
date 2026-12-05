@@ -308,7 +308,7 @@ def render_occupancy_pdf(report: OccupancyReportOut) -> bytes:
         0,
         10,
         _ascii_safe(
-            f"UBMAsys - Faculte de Technologie (UBMA) - Rapport d'Occupation ({report.month})"
+            f"UBMAsys - Rapport d'Occupation ({report.month})"
         ),
         new_x="LMARGIN",
         new_y="NEXT",
@@ -539,7 +539,7 @@ def render_annual_state_pdf(report: AnnualStateReportOut) -> bytes:
         0,
         10,
         _ascii_safe(
-            f"UBMAsys - Faculte de Technologie (UBMA) - Etat Annuel du Patrimoine ({report.year})"
+            f"UBMAsys - Etat Annuel du Patrimoine ({report.year})"
         ),
         new_x="LMARGIN",
         new_y="NEXT",
@@ -601,6 +601,20 @@ async def render_room_sheet_pdf(db: AsyncSession, room_id: uuid.UUID) -> bytes:
         )
         .scalars()
         .all()
+    )
+    tickets = (
+        (
+            await db.execute(
+                select(MaintenanceTicket)
+                .where(MaintenanceTicket.room_id == room.id)
+                .order_by(MaintenanceTicket.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cumulative_maint_cost = sum(
+        (t.final_cost or t.quote_amount or Decimal("0")) for t in tickets
     )
 
     pdf = FPDF()
@@ -681,6 +695,40 @@ async def render_room_sheet_pdf(db: AsyncSession, room_id: uuid.UUID) -> bytes:
             new_x="LMARGIN",
             new_y="NEXT",
         )
+
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(
+        0,
+        8,
+        _ascii_safe(
+            f"Historique Maintenance (MA-07) : {len(tickets)} tickets | Cout cumule : {cumulative_maint_cost} DZD"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    if tickets:
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.cell(34, 7, "Ticket", border=1)
+        pdf.cell(26, 7, "Urgence", border=1)
+        pdf.cell(26, 7, "Statut", border=1)
+        pdf.cell(72, 7, "Description", border=1)
+        pdf.cell(30, 7, "Cout (DZD)", border=1, new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "", 9)
+        for t in tickets[:20]:
+            cost_val = t.final_cost or t.quote_amount or Decimal("0")
+            pdf.cell(34, 6, _ascii_safe(t.ticket_number), border=1)
+            pdf.cell(26, 6, _ascii_safe(t.urgency.value), border=1)
+            pdf.cell(26, 6, _ascii_safe(t.status.value), border=1)
+            pdf.cell(72, 6, _ascii_safe(t.description[:36]), border=1)
+            pdf.cell(
+                30,
+                6,
+                f"{cost_val:.2f}",
+                border=1,
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
     return bytes(pdf.output())
 
 

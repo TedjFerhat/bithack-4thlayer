@@ -86,16 +86,16 @@ async def test_v2_cdc_compliance_full_suite() -> None:
 
         async with async_session_factory() as session:
             room_h101 = (
-                await session.execute(select(Room).where(Room.code == "H-101"))
+                await session.execute(select(Room).where(Room.code == "H01"))
             ).scalar_one()
             room_h102 = (
-                await session.execute(select(Room).where(Room.code == "H-102"))
+                await session.execute(select(Room).where(Room.code == "H02"))
             ).scalar_one()
             room_j02 = (
-                await session.execute(select(Room).where(Room.code == "J-02"))
+                await session.execute(select(Room).where(Room.code == "J02"))
             ).scalar_one()
             room_j04 = (
-                await session.execute(select(Room).where(Room.code == "J-04"))
+                await session.execute(select(Room).where(Room.code == "J04"))
             ).scalar_one()
             dept_info = (
                 await session.execute(
@@ -129,13 +129,57 @@ async def test_v2_cdc_compliance_full_suite() -> None:
             tok_a1 = await _login(client, "a1@univ-annaba.dz")
             tok_a3_salles = await _login(client, "a3_salles@univ-annaba.dz")
             tok_a3_maint = await _login(client, "a3_maint@univ-annaba.dz")
+            tok_a3_agent = await _login(client, "a3_agent@univ-annaba.dz")
             tok_n1 = await _login(client, "n1_info@univ-annaba.dz")
             tok_n2 = await _login(client, "n2@univ-annaba.dz")
             tok_n3 = await _login(client, "n3@univ-annaba.dz")
 
+            for direct_email in (
+                "n2@univ-annaba.dz",
+                "n1_info@univ-annaba.dz",
+                "a3_salles@univ-annaba.dz",
+            ):
+                d_res = await client.post(
+                    "/api/v1/auth/login",
+                    json={
+                        "email": direct_email,
+                        "password": "12345678",
+                        "turnstile_token": TEST_TURNSTILE_TOKEN,
+                    },
+                )
+                assert d_res.status_code == 200
+                assert d_res.json()["mfa_required"] is False
+                assert d_res.json()["access_token"]
+
+            adm_res = await client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "admin@univ-annaba.dz",
+                    "password": "12345678",
+                    "turnstile_token": TEST_TURNSTILE_TOKEN,
+                },
+            )
+            assert adm_res.status_code == 200
+            assert adm_res.json()["mfa_required"] is True
+
             workday = _next_workday(7)
             s_work = datetime.combine(workday, time(9, 0), tzinfo=ALGIERS_TZ)
             e_work = datetime.combine(workday, time(11, 0), tzinfo=ALGIERS_TZ)
+
+            for blocked_tok in (tok_a3_maint, tok_a3_agent):
+                res_blocked = await client.post(
+                    "/api/v1/reservations",
+                    headers={"Authorization": f"Bearer {blocked_tok}"},
+                    json={
+                        "room_id": str(room_h101.id),
+                        "start_time": s_work.isoformat(),
+                        "end_time": e_work.isoformat(),
+                        "motif": "Test blocage maintenance",
+                        "usage_type": "reunion",
+                        "headcount": 10,
+                    },
+                )
+                assert res_blocked.status_code == 403
 
             res_a1 = await client.post(
                 "/api/v1/reservations",
@@ -279,7 +323,7 @@ async def test_v2_cdc_compliance_full_suite() -> None:
                 headers={"Authorization": f"Bearer {tok_n1}"},
                 json={
                     "room_id": str(room_j02.id),
-                    "description": "3e panne projecteur J-02 sur 30 jours (test MA-05)",
+                    "description": "3e panne projecteur J02 sur 30 jours (test MA-05)",
                     "urgency": "haute",
                 },
             )

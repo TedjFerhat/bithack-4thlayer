@@ -5,16 +5,19 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
+  Boxes,
   CalendarCheck2,
   CalendarDays,
   GitCompareArrows,
+  Layers,
+  LayoutDashboard,
   LogOut,
   MapPin,
   Menu,
   Network,
   QrCode,
-  Search,
   Smartphone,
+  Sparkles,
   Wrench,
   X,
 } from "lucide-react";
@@ -25,17 +28,20 @@ import {
   useWorkspace,
   WorkspaceProvider,
 } from "@/components/shell/workspace-context";
-import { type UserRole } from "@/lib/api";
+import { type UserProfile, type UserRole } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n, type Locale } from "@/lib/i18n";
 
 interface NavItem {
   href: string;
   labelKey:
+    | "navDashboard"
     | "navMap"
+    | "navAttribution"
     | "navReservations"
     | "navCalendar"
     | "navMaintenance"
+    | "navInventory"
     | "navArbitrage"
     | "navInterop"
     | "navReports"
@@ -45,30 +51,100 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  { href: "/dashboard", labelKey: "navDashboard", icon: LayoutDashboard },
   { href: "/map", labelKey: "navMap", icon: MapPin },
+  { href: "/attribution", labelKey: "navAttribution", icon: Layers },
   { href: "/reservations", labelKey: "navReservations", icon: CalendarCheck2 },
   { href: "/calendar", labelKey: "navCalendar", icon: CalendarDays },
   { href: "/maintenance", labelKey: "navMaintenance", icon: Wrench },
-  {
-    href: "/arbitrage",
-    labelKey: "navArbitrage",
-    icon: GitCompareArrows,
-    allowedRoles: ["A3", "N1", "N2", "N3", "ADMIN"],
-  },
-  {
-    href: "/interop",
-    labelKey: "navInterop",
-    icon: Network,
-    allowedRoles: ["A3", "N1", "N2", "N3", "ADMIN"],
-  },
-  {
-    href: "/reports",
-    labelKey: "navReports",
-    icon: BarChart3,
-    allowedRoles: ["N1", "N2", "N3", "ADMIN"],
-  },
+  { href: "/inventory", labelKey: "navInventory", icon: Boxes },
+  { href: "/arbitrage", labelKey: "navArbitrage", icon: GitCompareArrows },
+  { href: "/interop", labelKey: "navInterop", icon: Network },
+  { href: "/reports", labelKey: "navReports", icon: BarChart3 },
   { href: "/campus", labelKey: "navCampus", icon: Smartphone },
 ];
+
+function canAccessNav(href: string, user: UserProfile | null): boolean {
+  if (!user) return false;
+  const role: UserRole = user.role;
+  const sub = user.sub_role;
+  if (role === "ADMIN") return true;
+  if (href === "/campus") return true;
+  if (role === "A1") {
+    return href === "/map" || href === "/calendar" || href === "/maintenance";
+  }
+  if (role === "A2" || role === "N4") {
+    return (
+      href === "/map" ||
+      href === "/reservations" ||
+      href === "/calendar" ||
+      href === "/maintenance"
+    );
+  }
+  if (role === "A3") {
+    if (sub === "responsable_maintenance") {
+      return (
+        href === "/dashboard" ||
+        href === "/maintenance" ||
+        href === "/calendar" ||
+        href === "/map"
+      );
+    }
+    if (sub === "agent_maintenance") {
+      return href === "/maintenance" || href === "/calendar" || href === "/map";
+    }
+    return (
+      href === "/map" ||
+      href === "/attribution" ||
+      href === "/reservations" ||
+      href === "/calendar" ||
+      href === "/inventory" ||
+      href === "/maintenance" ||
+      href === "/interop"
+    );
+  }
+  if (role === "N1") {
+    return (
+      href === "/dashboard" ||
+      href === "/map" ||
+      href === "/attribution" ||
+      href === "/reservations" ||
+      href === "/calendar" ||
+      href === "/maintenance" ||
+      href === "/inventory" ||
+      href === "/interop" ||
+      href === "/reports"
+    );
+  }
+  if (role === "N2") {
+    return (
+      href === "/dashboard" ||
+      href === "/map" ||
+      href === "/attribution" ||
+      href === "/reservations" ||
+      href === "/calendar" ||
+      href === "/arbitrage" ||
+      href === "/maintenance" ||
+      href === "/inventory" ||
+      href === "/interop" ||
+      href === "/reports"
+    );
+  }
+  if (role === "N3") {
+    return (
+      href === "/dashboard" ||
+      href === "/map" ||
+      href === "/reservations" ||
+      href === "/calendar" ||
+      href === "/arbitrage" ||
+      href === "/maintenance" ||
+      href === "/inventory" ||
+      href === "/interop" ||
+      href === "/reports"
+    );
+  }
+  return false;
+}
 
 function ShellInner({
   children,
@@ -79,7 +155,7 @@ function ShellInner({
   copilotOpen: boolean;
   setCopilotOpen: (open: boolean) => void;
 }) {
-  const { user, logout, hasAnyRole } = useAuth();
+  const { user, logout } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const { openBookingDrawer } = useWorkspace();
   const pathname = usePathname();
@@ -87,9 +163,7 @@ function ShellInner({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileQrOpen, setMobileQrOpen] = useState(false);
 
-  const visibleNav = NAV_ITEMS.filter(
-    (item) => !item.allowedRoles || hasAnyRole(item.allowedRoles),
-  );
+  const visibleNav = NAV_ITEMS.filter((item) => canAccessNav(item.href, user));
 
   function handleLogout() {
     logout();
@@ -103,7 +177,7 @@ function ShellInner({
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
-      <aside className="lg-panel hidden w-64 shrink-0 flex-col justify-between border-e border-[var(--glass-border-subtle)] p-4 lg:flex">
+      <aside className="lg-panel sticky top-0 hidden h-screen w-64 shrink-0 flex-col justify-between overflow-y-auto border-e border-[var(--glass-border-subtle)] p-4 lg:flex">
         <div className="space-y-6">
           <div className="flex items-center gap-3 px-2">
             <img
@@ -114,9 +188,6 @@ function ShellInner({
             <div className="min-w-0">
               <p className="font-display truncate text-base font-bold tracking-tight text-[var(--text-primary)]">
                 {t("brandTitle")}
-              </p>
-              <p className="truncate text-[11px] text-[var(--text-muted)]">
-                {t("brandSubtitle")}
               </p>
             </div>
           </div>
@@ -165,12 +236,12 @@ function ShellInner({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="lg-panel sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--glass-border-subtle)] px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Menu"
-              className="lg-chip flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-primary)] lg:hidden"
+              className="lg-chip flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] lg:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -178,11 +249,15 @@ function ShellInner({
             <button
               type="button"
               onClick={() => setCopilotOpen(true)}
-              className="lg-chip flex min-h-[40px] items-center gap-2.5 rounded-xl px-3 text-xs text-[var(--text-secondary)] transition hover:border-[var(--ubma-emerald)] hover:text-[var(--text-primary)]"
+              className="flex min-h-[42px] w-full max-w-md items-center justify-between gap-3 rounded-full border border-slate-200 bg-white px-4 text-left text-xs text-slate-500 shadow-sm transition hover:border-[var(--ubma-emerald)] hover:text-slate-800"
             >
-              <Search className="h-3.5 w-3.5 text-[var(--ubma-emerald)]" />
-              <span className="hidden sm:inline">{t("searchOrBookCmdK")}</span>
-              <kbd className="rounded border border-[var(--glass-border-subtle)] px-1.5 py-0.5 font-mono text-[10px]">
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Sparkles className="h-4 w-4 shrink-0 text-[var(--ubma-emerald)]" />
+                <span className="truncate font-medium">
+                  Rechercher une salle avec l&apos;IA (ex: 40 places, VP, MIAGE L2)...
+                </span>
+              </span>
+              <kbd className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
                 ⌘K
               </kbd>
             </button>

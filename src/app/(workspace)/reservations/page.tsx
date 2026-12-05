@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CalendarPlus, Check, QrCode, Search, X } from "lucide-react";
+import { CalendarPlus, Check, QrCode, Search, Sparkles, X } from "lucide-react";
 import { QrCodeModal } from "@/components/qr/qr-code-modal";
 import { useWorkspace } from "@/components/shell/workspace-context";
 import {
   ApiError,
   decideReservationApi,
+  declareReservationUsageApi,
   getApiBaseUrl,
   listReservationsApi,
   verifyReservationQrApi,
@@ -20,7 +21,7 @@ import { useI18n } from "@/lib/i18n";
 export default function ReservationsPage() {
   const { user } = useAuth();
   const { t, locale } = useI18n();
-  const { openBookingDrawer, cachedRooms, bookingVersion } = useWorkspace();
+  const { openBookingDrawer, openCopilot, cachedRooms, bookingVersion } = useWorkspace();
 
   const [tab, setTab] = useState<"mine" | "validate">("mine");
   const [statusFilter, setStatusFilter] = useState<"all" | ReservationStatus>("all");
@@ -36,7 +37,17 @@ export default function ReservationsPage() {
     qrValue: string;
   } | null>(null);
 
-  const canValidate = isGovernanceRole(user?.role);
+  const isMaintenanceSubRole =
+    user?.role === "A3" &&
+    (user?.sub_role === "responsable_maintenance" ||
+      user?.sub_role === "agent_maintenance");
+  const canReserve = user?.role !== "A1" && !isMaintenanceSubRole;
+  const canValidate =
+    user?.role === "ADMIN" ||
+    user?.role === "N1" ||
+    user?.role === "N2" ||
+    user?.role === "N3" ||
+    (user?.role === "A3" && !isMaintenanceSubRole);
 
   const roomById = useMemo(() => {
     const map = new Map<string, string>();
@@ -191,14 +202,31 @@ export default function ReservationsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openBookingDrawer(null)}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--ubma-emerald-strong)] px-4 text-xs font-semibold text-white transition hover:opacity-95"
-        >
-          <CalendarPlus className="h-4 w-4" />
-          <span>{t("newReservation")}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openCopilot}
+            className="lg-chip inline-flex min-h-[42px] items-center gap-2 rounded-xl px-3.5 text-xs font-semibold text-[var(--ubma-emerald)] transition hover:border-[var(--ubma-emerald)]"
+          >
+            <Sparkles className="h-4 w-4" />
+            <span>Recherche IA</span>
+          </button>
+
+          {!canReserve ? (
+            <div className="rounded-xl border border-[var(--ubma-amber)] bg-[var(--ubma-amber-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--ubma-amber)]">
+              RG-09 : Votre profil n&apos;est pas autorisé à réserver une salle.
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openBookingDrawer(null)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--ubma-emerald-strong)] px-4 text-xs font-semibold text-white transition hover:opacity-95"
+            >
+              <CalendarPlus className="h-4 w-4" />
+              <span>{t("newReservation")}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -308,9 +336,87 @@ export default function ReservationsPage() {
                     {res.end_time.slice(11, 16)} · {res.headcount}{" "}
                     {t("capacityLabel")} · {formatUsageType(res.usage_type, locale)}
                   </p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] font-mono">
+                    <span className="rounded bg-[var(--ubma-emerald-soft)] px-1.5 py-0.5 text-[var(--ubma-emerald)]">
+                      1. Demandée ({res.created_at.slice(0, 10)})
+                    </span>
+                    <span className="rounded bg-[var(--ubma-emerald-soft)] px-1.5 py-0.5 text-[var(--ubma-emerald)]">
+                      2. Contrôles RG
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 ${
+                        res.status === "confirmee"
+                          ? "bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
+                          : res.status === "refusee"
+                            ? "bg-[var(--ubma-crimson-soft)] text-[var(--ubma-crimson)]"
+                            : "bg-[var(--ubma-amber-soft)] text-[var(--ubma-amber)]"
+                      }`}
+                    >
+                      3. {formatReservationStatus(res.status, locale)}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 ${
+                        res.usage_status === "oui"
+                          ? "bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
+                          : res.usage_status === "non"
+                            ? "bg-[var(--ubma-crimson-soft)] text-[var(--ubma-crimson)]"
+                            : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      4. Usage: {res.usage_status ?? "inconnu"}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {res.status === "confirmee" ? (
+                    <div className="inline-flex rounded-xl border border-[var(--glass-border-subtle)] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        disabled={busyId === res.id}
+                        onClick={async () => {
+                          setBusyId(res.id);
+                          try {
+                            await declareReservationUsageApi(res.id, {
+                              usage_status: "oui",
+                            });
+                            await loadData();
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className={`rounded-lg px-2 py-1 font-semibold ${
+                          res.usage_status === "oui"
+                            ? "bg-[var(--ubma-emerald)] text-white"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        Utilisée
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === res.id}
+                        onClick={async () => {
+                          setBusyId(res.id);
+                          try {
+                            await declareReservationUsageApi(res.id, {
+                              usage_status: "non",
+                            });
+                            await loadData();
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className={`rounded-lg px-2 py-1 font-semibold ${
+                          res.usage_status === "non"
+                            ? "bg-[var(--ubma-crimson)] text-white"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        Non utilisée
+                      </button>
+                    </div>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => void handleOpenPassQr(res)}

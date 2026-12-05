@@ -35,7 +35,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "UBMAsys · Faculté de Technologie",
+  title: "UBMAsys",
   description:
     "UBMAsys — Plateforme de gestion du patrimoine, occupation des salles et maintenance de l'Université Badji Mokhtar Annaba.",
   icons: {

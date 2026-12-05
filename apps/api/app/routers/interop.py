@@ -42,6 +42,7 @@ from app.services.booking_core import (
 from app.services.clock import to_algiers
 from app.services.rules_v2 import (
     get_holiday_for_date,
+    validate_at02_shared_amphi_slot,
     validate_rg05_opening_hours,
 )
 
@@ -472,7 +473,7 @@ async def check_interop_availability(
             rule_code = "RG-05"
         elif room.status == RoomStatus.MAINTENANCE or room.id in blocking_room_ids:
             state = "maintenance"
-            rule_code = "RG-06"
+            rule_code = "RG-14" if room.id in blocking_room_ids else "RG-06"
         elif room_conflicts:
             state = "occupee"
             rule_code = "RG-07"
@@ -690,6 +691,15 @@ async def create_interop_series(
     tz_info = timezone(timedelta(minutes=body.tz_offset_minutes))
     allowed_days = set(body.days_of_week)
 
+    room_obj = (
+        await db.execute(select(Room).where(Room.id == body.room_id))
+    ).scalar_one_or_none()
+    if room_obj is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "ROOM_NOT_FOUND", "message": "Salle introuvable."},
+        )
+
     series_id = uuid.uuid4()
     created: list[ReservationOut] = []
     skipped_holidays: list[SkippedHolidayOut] = []
@@ -714,6 +724,26 @@ async def create_interop_series(
 
             occ_start = datetime.combine(cursor, body.start_clock, tzinfo=tz_info)
             occ_end = datetime.combine(cursor, body.end_clock, tzinfo=tz_info)
+            if body.department_id is not None:
+                at02_err = await validate_at02_shared_amphi_slot(
+                    db,
+                    room=room_obj,
+                    department_id=body.department_id,
+                    start_time=occ_start,
+                    end_time=occ_end,
+                    semester=body.semester,
+                )
+                if at02_err is not None:
+                    conflicts.append(
+                        SeriesConflictOut(
+                            start_time=occ_start,
+                            end_time=occ_end,
+                            reason=at02_err,
+                            alternatives=[],
+                        )
+                    )
+                    cursor += timedelta(days=1)
+                    continue
             try:
                 _, outcome = await create_reservation_core(
                     db,

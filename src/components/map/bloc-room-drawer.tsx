@@ -6,6 +6,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Accessibility,
   CalendarPlus,
+  Download,
+  FileText,
   Monitor,
   Network,
   Pencil,
@@ -19,9 +21,13 @@ import {
 } from "lucide-react";
 import { DIPLOMA_PRESETS } from "@/config/campus-map";
 import {
+  downloadRoomPlanPdfApi,
+  downloadRoomSheetPdfApi,
+  getRoomDetailApi,
   updateRoomApi,
   type EquipmentKey,
   type PropertyUnitOut,
+  type RoomDetailOut,
   type RoomOut,
   type RoomSpaceType,
 } from "@/lib/api";
@@ -76,9 +82,11 @@ export function BlocRoomDrawer({
   const { t, locale } = useI18n();
   const [spaceType, setSpaceType] = useState("");
   const [minCap, setMinCap] = useState("");
+  const [capacityMode, setCapacityMode] = useState<"normal" | "exam">("normal");
   const [eqFilter, setEqFilter] = useState<EquipmentKey[]>([]);
   const [diplomaFilter, setDiplomaFilter] = useState("");
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [detailById, setDetailById] = useState<Record<string, RoomDetailOut>>({});
 
   const blocRooms = useMemo(() => {
     if (!bloc) return [];
@@ -86,7 +94,13 @@ export function BlocRoomDrawer({
     return rooms.filter((r) => {
       if (r.building_id !== bloc.id) return false;
       if (spaceType && r.space_type !== spaceType) return false;
-      if (Number.isFinite(cap) && cap > 0 && r.max_capacity < cap) return false;
+      if (Number.isFinite(cap) && cap > 0) {
+        const effectiveCap =
+          capacityMode === "exam"
+            ? (r.exam_capacity ?? Math.max(1, Math.floor(r.nominal_capacity / 2)))
+            : r.max_capacity;
+        if (effectiveCap < cap) return false;
+      }
       for (const eq of eqFilter) {
         if (!r.equipment[eq]) return false;
       }
@@ -185,9 +199,39 @@ export function BlocRoomDrawer({
                 min={1}
                 value={minCap}
                 onChange={(e) => setMinCap(e.target.value)}
-                placeholder={t("minCapacity")}
+                placeholder={capacityMode === "exam" ? "Cap. examen min" : t("minCapacity")}
                 className="tabular-nums min-h-[36px] rounded-xl border border-[var(--glass-border-subtle)] bg-transparent px-2.5 text-xs text-[var(--text-primary)]"
               />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="inline-flex rounded-lg border border-[var(--glass-border-subtle)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCapacityMode("normal")}
+                  className={`rounded-md px-2 py-1 font-semibold ${
+                    capacityMode === "normal"
+                      ? "bg-[var(--ubma-emerald-soft)] text-[var(--ubma-emerald)]"
+                      : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  Capacité normale
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCapacityMode("exam")}
+                  className={`rounded-md px-2 py-1 font-semibold ${
+                    capacityMode === "exam"
+                      ? "bg-[var(--ubma-blue-soft)] text-[var(--ubma-blue)]"
+                      : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  Capacité examen (SA-04)
+                </button>
+              </div>
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                Dim–Jeu 07:30–18:30 (RG-05)
+              </span>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
@@ -294,14 +338,29 @@ export function BlocRoomDrawer({
                       </button>
                     </div>
 
-                    <div className="tabular-nums flex items-center gap-3 text-xs text-[var(--text-secondary)]">
+                    <div className="tabular-nums flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">
                       <span className="inline-flex items-center gap-1">
                         <Users className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        {room.nominal_capacity}/{room.max_capacity}
+                        {room.nominal_capacity}/{room.max_capacity} · Ex:{" "}
+                        {room.exam_capacity ?? Math.max(1, Math.floor(room.nominal_capacity / 2))}
                       </span>
                       <span>
                         {t("floorLabel")} {room.floor_level}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (detailById[room.id]) return;
+                          void getRoomDetailApi(room.id).then((d) =>
+                            setDetailById((prev) => ({ ...prev, [room.id]: d })),
+                          );
+                        }}
+                        className="font-mono text-[10px] font-semibold text-[var(--ubma-blue)] hover:underline"
+                      >
+                        {detailById[room.id]
+                          ? `R7: ${detailById[room.id].inventory_count ?? 0} · Maint: ${Number(detailById[room.id].maintenance_cost_total ?? 0).toLocaleString("fr-FR")} DZD`
+                          : "Détails R7/MA-07"}
+                      </button>
                     </div>
 
                     {(room.diploma_programs ?? []).length > 0 ? (
@@ -335,6 +394,24 @@ export function BlocRoomDrawer({
                       >
                         <QrCode className="h-3.5 w-3.5" />
                         <span>{t("qrRoomBtn")}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void downloadRoomSheetPdfApi(room.id, room.code)}
+                        className="lg-chip inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-[var(--text-primary)]"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-[var(--ubma-emerald)]" />
+                        <span>D-01</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void downloadRoomPlanPdfApi(room.id, room.code)}
+                        className="lg-chip inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-[var(--text-primary)]"
+                      >
+                        <Download className="h-3.5 w-3.5 text-[var(--ubma-blue)]" />
+                        <span>D-02</span>
                       </button>
 
                       <Link

@@ -3,7 +3,7 @@ from datetime import date, datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import require_roles, write_audit_log
 from app.db import get_db
@@ -11,6 +11,7 @@ from app.models import (
     InventoryCondition,
     InventoryItem,
     InventoryMovement,
+    MaintenanceTicket,
     Room,
     User,
     UserRole,
@@ -40,6 +41,16 @@ class InventoryCreateRequest(BaseModel):
     condition: InventoryCondition = InventoryCondition.BON
     room_id: uuid.UUID
     entry_date: date
+
+
+class InventoryUpdateRequest(BaseModel):
+    inventory_number: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    designation: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    category: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    condition: Optional[InventoryCondition] = None
+    room_id: Optional[uuid.UUID] = None
+    entry_date: Optional[date] = None
+    reason: Optional[str] = Field(default=None, max_length=1000)
 
 
 class InventoryMoveRequest(BaseModel):
@@ -132,7 +143,7 @@ async def list_inventory_items(
 async def create_inventory_item(
     body: InventoryCreateRequest,
     current_user: User = Depends(
-        require_roles(UserRole.A3, UserRole.N1, UserRole.N2, UserRole.N3)
+        require_roles(UserRole.A3, UserRole.N2, UserRole.N3)
     ),
     db: AsyncSession = Depends(get_db),
 ) -> InventoryItemOut:
@@ -206,12 +217,183 @@ async def create_inventory_item(
     )
 
 
+@router.patch("/{item_id}", response_model=InventoryItemOut)
+async def update_inventory_item(
+    item_id: uuid.UUID,
+    body: InventoryUpdateRequest,
+    current_user: User = Depends(
+        require_roles(UserRole.A3, UserRole.N2, UserRole.N3)
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> InventoryItemOut:
+    item = (
+        await db.execute(
+            select(InventoryItem)
+            .where(InventoryItem.id == item_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "INVENTORY_ITEM_NOT_FOUND",
+                "message": "Équipement R7 introuvable.",
+            },
+        )
+
+    changes: dict[str, str] = {}
+    if body.inventory_number is not None:
+        next_num = body.inventory_number.strip()
+        if next_num != item.inventory_number:
+            dup = (
+                await db.execute(
+                    select(InventoryItem.id).where(
+                        and_(
+                            InventoryItem.inventory_number == next_num,
+                            InventoryItem.id != item.id,
+                        )
+                    )
+                )
+            ).scalar_one_or_none()
+            if dup is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "INVENTORY_NUMBER_EXISTS",
+                        "message": "Ce numéro d'inventaire R7 existe déjà.",
+                    },
+                )
+            changes["inventory_number"] = next_num
+            item.inventory_number = next_num
+
+    if body.designation is not None and body.designation.strip() != item.designation:
+        item.designation = body.designation.strip()
+        changes["designation"] = item.designation
+    if body.category is not None and body.category.strip() != item.category:
+        item.category = body.category.strip()
+        changes["category"] = item.category
+    if body.condition is not None and body.condition != item.condition:
+        item.condition = body.condition
+        changes["condition"] = item.condition.value
+    if body.entry_date is not None and body.entry_date != item.entry_date:
+        item.entry_date = body.entry_date
+        changes["entry_date"] = item.entry_date.isoformat()
+
+    if body.room_id is not None and body.room_id != item.room_id:
+        to_room = (
+            await db.execute(select(Room).where(Room.id == body.room_id))
+        ).scalar_one_or_none()
+        if to_room is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "TARGET_ROOM_NOT_FOUND",
+                    "message": "Salle de destination introuvable.",
+                },
+            )
+        from_room_id = item.room_id
+        item.room_id = to_room.id
+        changes["room_id"] = str(to_room.id)
+        db.add(
+            InventoryMovement(
+                item_id=item.id,
+                from_room_id=from_room_id,
+                to_room_id=to_room.id,
+                moved_by_id=current_user.id,
+                reason=(body.reason or "Mise à jour affectation R7").strip(),
+            )
+        )
+
+    room = (
+        await db.execute(select(Room).where(Room.id == item.room_id))
+    ).scalar_one()
+
+    await write_audit_log(
+        db,
+        actor_id=current_user.id,
+        action="inventory.updated",
+        entity_type="inventory_item",
+        entity_id=item.id,
+        payload={
+            "inventory_number": item.inventory_number,
+            "changes": changes,
+            "rule_code": "RG-16",
+        },
+    )
+    await db.commit()
+    await db.refresh(item)
+    return InventoryItemOut(
+        id=item.id,
+        inventory_number=item.inventory_number,
+        designation=item.designation,
+        category=item.category,
+        condition=item.condition,
+        room_id=item.room_id,
+        room_code=room.code,
+        entry_date=item.entry_date,
+    )
+
+
+@router.delete("/{item_id}")
+async def delete_inventory_item(
+    item_id: uuid.UUID,
+    reason: Optional[str] = Query(default=None, max_length=1000),
+    current_user: User = Depends(
+        require_roles(UserRole.A3, UserRole.N2, UserRole.N3)
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    item = (
+        await db.execute(
+            select(InventoryItem)
+            .where(InventoryItem.id == item_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "INVENTORY_ITEM_NOT_FOUND",
+                "message": "Équipement R7 introuvable.",
+            },
+        )
+
+    inv_num = item.inventory_number
+    designation = item.designation
+    await db.execute(
+        update(MaintenanceTicket)
+        .where(MaintenanceTicket.inventory_item_id == item.id)
+        .values(inventory_item_id=None)
+    )
+    await db.execute(
+        delete(InventoryMovement).where(InventoryMovement.item_id == item.id)
+    )
+    await db.delete(item)
+    await write_audit_log(
+        db,
+        actor_id=current_user.id,
+        action="inventory.deleted",
+        entity_type="inventory_item",
+        entity_id=item_id,
+        payload={
+            "inventory_number": inv_num,
+            "designation": designation,
+            "reason": (reason or "Réforme / sortie R7").strip(),
+            "rule_code": "RG-16",
+        },
+    )
+    await db.commit()
+    return {"deleted": True, "id": str(item_id), "inventory_number": inv_num}
+
+
 @router.post("/{item_id}/move", response_model=InventoryMoveResponse)
 async def move_inventory_item(
     item_id: uuid.UUID,
     body: InventoryMoveRequest,
     current_user: User = Depends(
-        require_roles(UserRole.A3, UserRole.N1, UserRole.N2, UserRole.N3)
+        require_roles(UserRole.A3, UserRole.N2, UserRole.N3)
     ),
     db: AsyncSession = Depends(get_db),
 ) -> InventoryMoveResponse:

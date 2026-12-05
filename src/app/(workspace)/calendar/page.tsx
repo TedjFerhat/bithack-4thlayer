@@ -11,9 +11,12 @@ import {
 import { useWorkspace } from "@/components/shell/workspace-context";
 import {
   getCalendarApi,
+  getOccupancyReportApi,
   getPropertyUnitsApi,
+  listAttributionsApi,
   type CalendarEventOut,
   type MaintenanceRoomOut,
+  type OccupancyReportResponse,
   type PropertyUnitOut,
   type ReservationUsageType,
 } from "@/lib/api";
@@ -115,6 +118,11 @@ export default function CalendarPage() {
   const [viewMode, setViewMode] = useState<CalendarViewMode>("week");
   const [anchorDate, setAnchorDate] = useState<Date | null>(null);
   const [buildings, setBuildings] = useState<PropertyUnitOut[]>([]);
+  const [departments, setDepartments] = useState<PropertyUnitOut[]>([]);
+  const [departmentId, setDepartmentId] = useState("");
+  const [deptRoomIds, setDeptRoomIds] = useState<Set<string> | null>(null);
+  const [occupancyStats, setOccupancyStats] =
+    useState<OccupancyReportResponse | null>(null);
   const [buildingId, setBuildingId] = useState("");
   const [roomId, setRoomId] = useState("");
   const [usageType, setUsageType] = useState("");
@@ -139,7 +147,23 @@ export default function CalendarPage() {
     getPropertyUnitsApi("batiment")
       .then(setBuildings)
       .catch(() => setBuildings([]));
+    getPropertyUnitsApi("departement")
+      .then(setDepartments)
+      .catch(() => setDepartments([]));
+    getOccupancyReportApi(new Date().toISOString().slice(0, 7))
+      .then(setOccupancyStats)
+      .catch(() => setOccupancyStats(null));
   }, []);
+
+  useEffect(() => {
+    if (!departmentId) {
+      queueMicrotask(() => setDeptRoomIds(null));
+      return;
+    }
+    listAttributionsApi({ semester: "2025-S2", department_id: departmentId })
+      .then((rows) => setDeptRoomIds(new Set(rows.map((r) => r.room_id))))
+      .catch(() => setDeptRoomIds(null));
+  }, [departmentId]);
 
   const fetchCalendar = useCallback(async () => {
     if (!windowRange) return;
@@ -183,13 +207,14 @@ export default function CalendarPage() {
   const groupedByDay = useMemo(() => {
     const map = new Map<string, CalendarEventOut[]>();
     for (const ev of events) {
+      if (deptRoomIds && !deptRoomIds.has(ev.room_id)) continue;
       const dayKey = ev.start_time.slice(0, 10);
       const list = map.get(dayKey) ?? [];
       list.push(ev);
       map.set(dayKey, list);
     }
     return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
-  }, [events]);
+  }, [events, deptRoomIds]);
 
   return (
     <div className="space-y-5">
@@ -206,6 +231,12 @@ export default function CalendarPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {occupancyStats ? (
+            <span className="lg-chip rounded-xl px-3 py-1.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+              CA-04 · Réservé {occupancyStats.average_occupancy_pct.toFixed(1)}% vs Réel{" "}
+              {(occupancyStats.real_occupancy_pct ?? occupancyStats.average_occupancy_pct).toFixed(1)}%
+            </span>
+          ) : null}
           {liveFlash ? (
             <span
               aria-live="polite"
@@ -270,6 +301,19 @@ export default function CalendarPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={departmentId}
+            onChange={(e) => setDepartmentId(e.target.value)}
+            className="min-h-[38px] rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs text-[var(--text-primary)]"
+          >
+            <option value="">Tous départements (CA-01)</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+
           <select
             value={buildingId}
             onChange={(e) => setBuildingId(e.target.value)}

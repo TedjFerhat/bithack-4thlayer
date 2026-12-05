@@ -405,46 +405,46 @@ async def _upsert_priority_rules(
 
 def _room_specs() -> list[dict[str, Any]]:
     specs: list[tuple] = [
-        ("BLOC-H", "H-101", "Salle TD H-101", 1, RoomSpaceType.TD, 40, 48, True, False, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-102", "Salle TD H-102", 1, RoomSpaceType.TD, 40, 48, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-103", "Salle TD H-103", 1, RoomSpaceType.TD, 36, 42, True, False, True, True, False, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-104", "Salle TD H-104", 1, RoomSpaceType.TD, 36, 42, True, False, True, False, True, ["MIAGE L2"], RoomStatus.MAINTENANCE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-105", "Salle TD H-105", 1, RoomSpaceType.TD, 44, 52, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-106", "Salle TD H-106", 1, RoomSpaceType.TD, 40, 45, True, False, False, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-107", "Salle TP H-107", 1, RoomSpaceType.TP, 28, 32, True, True, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-108", "Salle TP H-108", 1, RoomSpaceType.TP, 28, 32, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-201", "Salle TD H-201", 2, RoomSpaceType.TD, 42, 50, True, False, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-202", "Salle TD H-202", 2, RoomSpaceType.TD, 42, 50, True, True, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-203", "Salle Réunion H-203", 2, RoomSpaceType.REUNION, 24, 30, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "H-204", "Salle Visio H-204", 2, RoomSpaceType.VISIOCONFERENCE, 32, 38, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "AMPHI-H1", "Amphithéâtre H1", 0, RoomSpaceType.AMPHITHEATRE, 180, 210, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-H", "LABO-H1", "Laboratoire Systèmes H1", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-01", "Salle TD J-01", 0, RoomSpaceType.TD, 40, 48, True, False, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-02", "Salle TD J-02", 0, RoomSpaceType.TD, 40, 48, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-03", "Salle TD J-03", 0, RoomSpaceType.TD, 45, 55, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-04", "Salle TP Informatique J-04", 1, RoomSpaceType.TP, 30, 34, True, True, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-05", "Salle TP Informatique J-05", 1, RoomSpaceType.TP, 30, 34, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-06", "Salle TD J-06", 1, RoomSpaceType.TD, 38, 44, True, False, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-07", "Salle TD J-07", 1, RoomSpaceType.TD, 38, 44, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-08", "Salle TD J-08", 2, RoomSpaceType.TD, 44, 52, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-09", "Salle TP Réseaux J-09", 2, RoomSpaceType.TP, 26, 30, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-10", "Salle TP Bases de Données J-10", 2, RoomSpaceType.TP, 26, 30, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "J-11", "Salle Réunion J-11", 2, RoomSpaceType.REUNION, 20, 26, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "AMPHI-J1", "Amphithéâtre J1", 0, RoomSpaceType.AMPHITHEATRE, 220, 250, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-J", "CONF-J1", "Salle de Conférences J1", 0, RoomSpaceType.VISIOCONFERENCE, 90, 110, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-01", "Salle TD K-01", 0, RoomSpaceType.TD, 40, 46, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-02", "Salle TD K-02", 0, RoomSpaceType.TD, 40, 46, True, False, True, True, False, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-03", "Salle TD K-03", 1, RoomSpaceType.TD, 36, 42, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-04", "Salle TP Électronique K-04", 1, RoomSpaceType.TP, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-05", "Salle TP Automatisme K-05", 1, RoomSpaceType.TP, 24, 28, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.MAINTENANCE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-06", "Salle TD K-06", 1, RoomSpaceType.TD, 42, 50, True, False, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-07", "Salle TD K-07", 2, RoomSpaceType.TD, 42, 50, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-08", "Salle TP Signal K-08", 2, RoomSpaceType.TP, 26, 30, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-09", "Salle TD K-09", 2, RoomSpaceType.TD, 36, 40, True, False, False, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-10", "Salle TD K-10", 2, RoomSpaceType.TD, 36, 40, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "K-11", "Salle Réunion K-11", 2, RoomSpaceType.REUNION, 22, 28, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "LABO-K1", "Labo Électronique Générale K1", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
-        ("BLOC-K", "LABO-K2", "Labo Automates Industriels K2", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H01", "Salle TD H01", 1, RoomSpaceType.TD, 40, 48, True, False, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H02", "Salle TD H02", 1, RoomSpaceType.TD, 40, 48, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H03", "Salle TD H03", 1, RoomSpaceType.TD, 36, 42, True, False, True, True, False, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H04", "Salle TD H04", 1, RoomSpaceType.TD, 36, 42, True, False, True, False, True, ["MIAGE L2"], RoomStatus.MAINTENANCE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H05", "Salle TD H05", 1, RoomSpaceType.TD, 44, 52, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H06", "Salle TD H06", 1, RoomSpaceType.TD, 40, 45, True, False, False, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H07", "Salle TP H07", 1, RoomSpaceType.TP, 28, 32, True, True, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H08", "Salle TP H08", 1, RoomSpaceType.TP, 28, 32, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H09", "Salle TD H09", 2, RoomSpaceType.TD, 42, 50, True, False, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H10", "Salle TD H10", 2, RoomSpaceType.TD, 42, 50, True, True, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H11", "Salle Réunion H11", 2, RoomSpaceType.REUNION, 24, 30, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H12", "Laboratoire Systèmes H12", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H13", "Salle TD H13", 2, RoomSpaceType.TD, 38, 44, True, False, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "H14", "Salle Visio H14", 2, RoomSpaceType.VISIOCONFERENCE, 32, 38, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-H", "Amphi 01", "Amphi 01", 0, RoomSpaceType.AMPHITHEATRE, 180, 210, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J01", "Salle TD J01", 0, RoomSpaceType.TD, 40, 48, True, False, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J02", "Salle TD J02", 0, RoomSpaceType.TD, 40, 48, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J03", "Salle TD J03", 0, RoomSpaceType.TD, 45, 55, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J04", "Salle TP Informatique J04", 1, RoomSpaceType.TP, 30, 34, True, True, True, True, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J05", "Salle TP Informatique J05", 1, RoomSpaceType.TP, 30, 34, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J06", "Salle TD J06", 1, RoomSpaceType.TD, 38, 44, True, False, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J07", "Salle TD J07", 1, RoomSpaceType.TD, 38, 44, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J08", "Salle TD J08", 2, RoomSpaceType.TD, 44, 52, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J09", "Salle TP Réseaux J09", 2, RoomSpaceType.TP, 26, 30, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J10", "Salle TP Bases de Données J10", 2, RoomSpaceType.TP, 26, 30, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J11", "Salle Réunion J11", 2, RoomSpaceType.REUNION, 20, 26, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J12", "Salle TD J12", 2, RoomSpaceType.TD, 40, 46, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "J13", "Salle Visio J13", 0, RoomSpaceType.VISIOCONFERENCE, 90, 110, True, True, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-J", "Amphi 02", "Amphi 02", 0, RoomSpaceType.AMPHITHEATRE, 220, 250, True, False, True, True, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K01", "Salle TD K01", 0, RoomSpaceType.TD, 40, 46, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K02", "Salle TD K02", 0, RoomSpaceType.TD, 40, 46, True, False, True, True, False, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K03", "Salle TD K03", 1, RoomSpaceType.TD, 36, 42, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K04", "Salle TP Électronique K04", 1, RoomSpaceType.TP, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K05", "Salle TP Automatisme K05", 1, RoomSpaceType.TP, 24, 28, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.MAINTENANCE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K06", "Salle TD K06", 1, RoomSpaceType.TD, 42, 50, True, False, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K07", "Salle TD K07", 2, RoomSpaceType.TD, 42, 50, True, True, True, False, True, ["MIAGE L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K08", "Salle TP Signal K08", 2, RoomSpaceType.TP, 26, 30, True, False, True, False, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K09", "Salle Réunion K09", 2, RoomSpaceType.REUNION, 22, 28, True, True, True, False, True, ["MIAGE L2", "Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K10", "Labo Électronique Générale K10", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, False, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
+        ("BLOC-K", "K11", "Labo Automates Industriels K11", 0, RoomSpaceType.LABO_PEDAGOGIQUE, 24, 28, True, True, True, True, True, ["Double Diplomation L2"], RoomStatus.DISPONIBLE, RoomOwnerScope.FACULTE),
         ("RECTORAT", "RECT-AUD-01", "Auditorium Central", 0, RoomSpaceType.AMPHITHEATRE, 400, 450, True, True, True, True, True, ["UBMA Central"], RoomStatus.DISPONIBLE, RoomOwnerScope.RECTORAT),
         ("RECTORAT", "RECT-CONF-01", "Salle des Conférences Rectorat", 1, RoomSpaceType.VISIOCONFERENCE, 80, 100, True, True, True, True, True, ["UBMA Central"], RoomStatus.DISPONIBLE, RoomOwnerScope.RECTORAT),
     ]
@@ -542,7 +542,7 @@ async def _seed_attributions_2025_s2(
     for code, room in rooms_by_code.items():
         if room.owner_scope == RoomOwnerScope.RECTORAT:
             continue
-        if code in ("AMPHI-H1", "AMPHI-J1"):
+        if code in ("Amphi 01", "Amphi 02"):
             dept_id = None
             shared = [
                 {"day": "sun", "start": "08:00", "end": "18:00", "department_id": str(dept_info_id)},
@@ -551,7 +551,7 @@ async def _seed_attributions_2025_s2(
                 {"day": "wed", "start": "08:00", "end": "18:00", "department_id": str(dept_elec_id)},
                 {"day": "thu", "start": "08:00", "end": "18:00", "department_id": str(dept_elec_id)},
             ]
-        elif code.startswith("K-") or code.startswith("LABO-K"):
+        elif code.startswith("K"):
             dept_id = dept_elec_id
             shared = []
         else:
@@ -817,7 +817,7 @@ async def _seed_maintenance_tickets(
     tickets_spec: list[dict[str, Any]] = [
         {
             "number": "MT-2026-0001",
-            "room_code": "H-104",
+            "room_code": "H04",
             "reporter": reporter_n1,
             "desc": "Climatiseur central en fuite d'eau sur le mur est — mise hors tension requise.",
             "urgency": MaintenanceUrgency.HAUTE,
@@ -836,7 +836,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0002",
-            "room_code": "K-05",
+            "room_code": "K05",
             "reporter": reporter_n1,
             "desc": "Panne d'alimentation sur deux bancs d'oscilloscopes et disjoncteur TP automatisme.",
             "urgency": MaintenanceUrgency.CRITIQUE,
@@ -855,7 +855,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0003",
-            "room_code": "H-101",
+            "room_code": "H01",
             "reporter": reporter_a2,
             "desc": "Lampe du vidéoprojecteur (data show) grillée — aucune projection possible.",
             "urgency": MaintenanceUrgency.URGENT,
@@ -874,7 +874,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0004",
-            "room_code": "J-04",
+            "room_code": "J04",
             "reporter": reporter_a2,
             "desc": "Prise réseau RJ45 murale rangée B défectueuse (absence de lien Ethernet).",
             "urgency": MaintenanceUrgency.MOYENNE,
@@ -893,7 +893,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0005",
-            "room_code": "AMPHI-H1",
+            "room_code": "Amphi 01",
             "reporter": reporter_n1,
             "desc": "Déclenchement intempestif du disjoncteur éclairage rangées supérieures.",
             "urgency": MaintenanceUrgency.HAUTE,
@@ -912,7 +912,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0006",
-            "room_code": "J-02",
+            "room_code": "J02",
             "reporter": reporter_a2,
             "desc": "Platine murale HDMI du vidéoprojecteur arrachée — signal vidéo intermittent.",
             "urgency": MaintenanceUrgency.MOYENNE,
@@ -931,7 +931,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0007",
-            "room_code": "K-01",
+            "room_code": "K01",
             "reporter": reporter_n1,
             "desc": "Serrure de porte d'entrée bloquée — remplacement du cylindre effectué.",
             "urgency": MaintenanceUrgency.MOYENNE,
@@ -950,7 +950,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0008",
-            "room_code": "H-202",
+            "room_code": "H10",
             "reporter": reporter_a2,
             "desc": "Fixation murale du tableau blanc desserrée côté droit — resserrage et chevillage.",
             "urgency": MaintenanceUrgency.BASSE,
@@ -969,9 +969,9 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0009",
-            "room_code": "J-02",
+            "room_code": "J02",
             "reporter": reporter_a2,
-            "desc": "Ballast de réglette néon hors service sur deux luminaires en J-02 — remplacé par LED.",
+            "desc": "Ballast de réglette néon hors service sur deux luminaires en J02 — remplacé par LED.",
             "urgency": MaintenanceUrgency.BASSE,
             "status": MaintenanceStatus.CLOTURE,
             "progress": 100,
@@ -988,7 +988,7 @@ async def _seed_maintenance_tickets(
         },
         {
             "number": "MT-2026-0010",
-            "room_code": "K-03",
+            "room_code": "K03",
             "reporter": reporter_n1,
             "desc": "Loquet de fenêtre cassé côté cour — remplacement et étanchéité validés.",
             "urgency": MaintenanceUrgency.BASSE,
